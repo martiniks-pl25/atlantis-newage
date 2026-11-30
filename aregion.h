@@ -405,6 +405,7 @@ class ARegion
         void Recruit(int);
         int IsNativeRace(int);
         void AdjustPop(int);
+        void DistributeGrowth(int growpop);
         void FindMigrationDestination(int round);
         int MigrationAttractiveness(int, int, int);
         void Migrate();

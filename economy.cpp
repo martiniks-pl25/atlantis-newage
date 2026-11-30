@@ -7,6 +7,7 @@
 #include <type_traits>
 #include "game.h"
 #include "gamedata.h"
+#include "ruleset_config.h"
 
 /* TownType */
 // Depends on population and town development
@@ -507,6 +508,49 @@ void ARegion::AdjustPop(int adjustment)
             if (town->pop < 0) town->pop = 0;
         }
     }
+}
+
+/**
+ * @brief Adds this turn's net growth from Grow() to the town and the region.
+ *
+ * Positive growth is shared in proportion to the free space on each side, as in
+ * AdjustPop(), but neither side gets more than its own free space. The part cut off at
+ * capacity goes to the town above town->hab, up to
+ * TownGrowthRules::over_hab_allowance(); the rest is lost. The rounding remainder of the
+ * proportional split is dropped, as in AdjustPop().
+ *
+ * Negative growth goes to AdjustPop() unchanged. Recruiting, disbanding and pillage
+ * call AdjustPop() directly.
+ *
+ * @param growpop net population change computed by Grow()
+ * @example town 7371/7338, region 1329/1307, growpop 528: no free space on either side,
+ *          the town gets min(528, allowance at 7371) = 145 (rate 2, ceiling 150)
+ * @see TownGrowthRules, AdjustPop(), Grow()
+ */
+void ARegion::DistributeGrowth(const int growpop)
+{
+    if (!town || growpop <= 0) {
+        AdjustPop(growpop);
+        return;
+    }
+
+    const int tspace = std::max(0, town->hab - town->pop);
+    const int rspace = std::max(0, habitat - population);
+    const long long total = static_cast<long long>(tspace) + rspace;
+
+    int overflow = growpop;
+    if (total > 0) {
+        const int to_town = static_cast<int>(static_cast<long long>(growpop) * tspace / total);
+        const int to_region = static_cast<int>(static_cast<long long>(growpop) * rspace / total);
+        const int fit_town = std::min(to_town, tspace);
+        const int fit_region = std::min(to_region, rspace);
+        town->pop += fit_town;
+        population += fit_region;
+        overflow = (to_town - fit_town) + (to_region - fit_region);
+    }
+
+    const int allowance = ruleset_config().town_growth.over_hab_allowance(town->pop, town->hab);
+    town->pop += std::min(overflow, allowance);
 }
 
 void ARegion::SetupCityMarket()
@@ -1580,7 +1624,8 @@ void ARegion::Pillage()
  * Town: increase = tgrowth × (2×hab - pop), then divide by (10×hab)
  * Total: growpop = regional_dgrow + town_damped
  *
- * Distribution: AdjustPop(growpop)
+ * Distribution: DistributeGrowth(growpop) - growth fills free space, the rest may
+ * push the town above hab (TownGrowthRules); a net decline goes to AdjustPop().
  */
 void ARegion::Grow()
 {
@@ -1742,9 +1787,9 @@ void ARegion::Grow()
     // At this point: growpop = regional_growth + town_growth_damped
 
     // ===== APPLY TOTAL GROWTH =====
-    // AdjustPop() distributes growpop between town->pop and region->population
-    // based on available space in each (proportional allocation)
-    AdjustPop(growpop);
+    // Shares growpop between town->pop and region->population by free space;
+    // growth that does not fit may push the town above hab (see DistributeGrowth()).
+    DistributeGrowth(growpop);
 
     // ===== GENTLE TOWN DECLINE (FLOOR AT HABITAT) =====
     // A town shrinks slightly only when there was NO real development effort in the

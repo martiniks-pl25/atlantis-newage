@@ -19,6 +19,7 @@ const RulesetConfig& ruleset_config()
             .underground_lakes = { .landlocked_seas = true },
         },
         .mounts = { .water = {{ { .tag = "TURT", .max_bonus = 1 } }} },
+        .town_growth = { .over_hab_rate_pct = 2, .over_hab_ceiling_pct = 150 },
     };
     static_assert(valid(config.pirates));
     static_assert(valid(config.quests));
@@ -26,5 +27,6 @@ const RulesetConfig& ruleset_config()
     static_assert(valid(config.guards));
     static_assert(valid(config.map));
     static_assert(valid(config.mounts));
+    static_assert(valid(config.town_growth));
     return config;
 }
