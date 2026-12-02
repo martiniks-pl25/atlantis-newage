@@ -244,6 +244,23 @@ enum {
 // lever for large cities, since entertainment costs no faction points).
 int entertainment_dev_divisor(int towntype);
 
+struct TownGrowthRules;
+
+/// Market activity of a town summed for one turn (see ARegion::TallyTownMarkets()).
+struct TownMarketTally {
+    int amt = 0;     ///< weighted activity: population growth numerator
+    int tot = 0;     ///< weighted demand: population growth denominator
+    int points = 0;  ///< development points the markets earned this turn
+};
+
+// True when the market's size follows the town's population (trade goods and food),
+// false when it follows the region's total population.
+bool market_follows_town(int item);
+
+// Ladder roll for town development (see ARegion::PostTurn()).
+double development_ladder_expectation(int points, int development, int roads, int floor_pct);
+int roll_development_ladder(double expected);
+
 // Pirate movement avoidance (defined in npc.cpp, see docs/PIRATE_FLEET_SYSTEM.md).
 //
 // These model the pirates' own risk assessment, not player defence: a settlement
@@ -369,6 +386,7 @@ class ARegion
 
         void DefaultOrders();
         int TownGrowth();
+        TownMarketTally TallyTownMarkets(const TownGrowthRules& rules) const;
         int food_effective_amount(const Market* m) const;
         void PostTurn();
         void UpdateProducts();
@@ -405,6 +423,7 @@ class ARegion
         void Recruit(int);
         int IsNativeRace(int);
         void AdjustPop(int);
+        void DistributeGrowth(int growpop);
         void FindMigrationDestination(int round);
         int MigrationAttractiveness(int, int, int);
         void Migrate();

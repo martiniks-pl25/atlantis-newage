@@ -309,12 +309,89 @@ struct MountRules {
     });
 }
 
+/**
+ * @brief Town growth: past the town's capacity, the market tally and the development roll.
+ *
+ * Market tally and development (dev_*_points_pct, trade_demand_on_sale_pct, dev_ladder,
+ * dev_ladder_floor_pct) are read by ARegion::TallyTownMarkets() and ARegion::PostTurn();
+ * the defaults keep the original weights, the full trade market in the demand and three
+ * independent development rolls.
+ *
+ * Growth past hab: Grow() first fills the free space of the town and of the region, each
+ * side getting at most its own free space. Growth that does not fit goes to the town above hab,
+ * at most over_hab_allowance() people per turn: over_hab_rate_pct % of hab while the
+ * town is at hab, falling linearly to zero at over_hab_ceiling_pct % of hab. The rest
+ * is lost. A town above hab shrinks back by the idle decay in Grow() when nobody
+ * produces or sells goods there.
+ *
+ * The engine default (rate 0) stops a town at hab. Read by ARegion::DistributeGrowth()
+ * (economy.cpp).
+ */
+struct TownGrowthRules {
+    int over_hab_rate_pct    = 0;    ///< growth per turn above hab while the town is at hab, % of hab; 0 = off
+    int over_hab_ceiling_pct = 100;  ///< town population where growth above hab reaches zero, % of hab
+
+    /// Development points per unit traded in a town market, in hundredths (1200 = 12 points).
+    /// Independent of the unit's weight in population growth. Read by
+    /// ARegion::TallyTownMarkets().
+    int dev_trade_bought_points_pct = 1200;  ///< trade good bought from the town
+    int dev_trade_sold_points_pct   = 300;   ///< trade good sold to the town
+    int dev_normal_points_pct       = 100;   ///< other goods sold to the town
+    int dev_food_points_pct         = 50;    ///< food sold to the town (fish too)
+    /// Trade-good demand counted in the growth denominator, as % of the goods on sale this
+    /// turn, never above the full market: min(pct * on_sale / 100, maxamt). The goods on sale
+    /// grow with the town from minpop to maxpop, so 300 counts the full market from a third of
+    /// that way on and a newly opened good enters the denominator gradually.
+    /// 0 = the full market (maxamt) at once. Read by ARegion::TallyTownMarkets().
+    int trade_demand_on_sale_pct = 0;
+    /// true: a town's development grows by the ladder roll (development_ladder_expectation());
+    /// false: three independent rolls. Read by ARegion::PostTurn().
+    bool dev_ladder = false;
+    /// Ladder: below this share of the +3 boundary, in %, development does not grow.
+    int dev_ladder_floor_pct = 15;
+
+    /**
+     * @brief The most people the town may gain above hab this turn.
+     *
+     * allow = rate * (ceiling * hab - 100 * max(pop, hab)) / (100 * (ceiling - 100))
+     *
+     * @param pop town population after it got its share of the free space
+     * @param hab town capacity (town->hab)
+     * @return 0 when off, when hab <= 0, or when pop is at or above the ceiling
+     * @example rate 2, ceiling 150, hab 8000: pop 8000 -> 160, pop 10000 -> 80, pop 12000 -> 0
+     */
+    [[nodiscard]] constexpr int over_hab_allowance(const int pop, const int hab) const noexcept {
+        if (over_hab_rate_pct <= 0 || over_hab_ceiling_pct <= 100 || hab <= 0) return 0;
+        const long long room = static_cast<long long>(over_hab_ceiling_pct) * hab
+            - 100LL * std::max(pop, hab);
+        if (room <= 0) return 0;
+        return static_cast<int>(over_hab_rate_pct * room / (100LL * (over_hab_ceiling_pct - 100)));
+    }
+};
+
+/**
+ * @brief Range checks for town growth values, run at compile time by each ruleset
+ * (`static_assert(valid(config.town_growth))`).
+ */
+[[nodiscard]] consteval bool valid(const TownGrowthRules& t) noexcept
+{
+    return t.over_hab_rate_pct >= 0 && t.over_hab_rate_pct <= 100
+        && t.over_hab_ceiling_pct >= 100 && t.over_hab_ceiling_pct <= 1000
+        && t.dev_trade_bought_points_pct >= 0 && t.dev_trade_bought_points_pct <= 10000
+        && t.dev_trade_sold_points_pct >= 0 && t.dev_trade_sold_points_pct <= 10000
+        && t.dev_normal_points_pct >= 0 && t.dev_normal_points_pct <= 10000
+        && t.dev_food_points_pct >= 0 && t.dev_food_points_pct <= 10000
+        && t.trade_demand_on_sale_pct >= 0 && t.trade_demand_on_sale_pct <= 1000
+        && t.dev_ladder_floor_pct >= 0 && t.dev_ladder_floor_pct <= 99;
+}
+
 /// All typed ruleset parameters.
 struct RulesetConfig {
     PirateRules pirates;
     QuestRules quests;
     DungeonRules dungeons;
     MountRules mounts;
+    TownGrowthRules town_growth;
 };
 
 /**
