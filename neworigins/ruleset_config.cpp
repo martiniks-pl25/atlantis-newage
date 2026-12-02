@@ -19,7 +19,17 @@ const RulesetConfig& ruleset_config()
             .underground_lakes = { .landlocked_seas = true },
         },
         .mounts = { .water = {{ { .tag = "TURT", .max_bonus = 1 } }} },
-        .town_growth = { .over_hab_rate_pct = 2, .over_hab_ceiling_pct = 150 },
+        .town_growth = {
+            .over_hab_rate_pct = 2,
+            .over_hab_ceiling_pct = 150,
+            .dev_trade_bought_points_pct = 1200,
+            .dev_trade_sold_points_pct = 300,
+            .dev_normal_points_pct = 100,
+            .dev_food_points_pct = 150,
+            .trade_demand_on_sale_pct = 300,
+            .dev_ladder = true,
+            .dev_ladder_floor_pct = 15,
+        },
     };
     static_assert(valid(config.pirates));
     static_assert(valid(config.quests));

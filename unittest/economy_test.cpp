@@ -3,6 +3,7 @@
 #include "game.h"
 #include "gamedata.h"
 #include "market.h"
+#include "ruleset_config.h"
 #include "testhelper.hpp"
 
 namespace ut = boost::ut;
@@ -979,5 +980,126 @@ ut::suite<"Economy - Entertainment dev divisor"> ent_div_suite = []
     "unknown tier falls back to town divisor (4)"_test = []
     {
         expect(entertainment_dev_divisor(999) == 4_i);
+    };
+};
+
+// ============================================================
+// Town market tally and development ladder
+// ============================================================
+// TallyTownMarkets() gives each market its own development points (an empty market
+// gives none) and counts a trade or food market in the demand only when the town
+// itself is above its minpop - the same population the market is sized by.
+
+ut::suite<"Economy - Town market tally"> town_market_tally_suite = []
+{
+    using namespace ut;
+
+    // Village of 1959 in a region of 875 (total 2834). Wine opens at 2743.
+    auto make_village = [](UnitTestHelper& helper) -> ARegion* {
+        ARegion *r = get_plain_region(helper);
+        for (Market *m : r->markets) delete m;
+        r->markets.clear();
+        r->population = 875;
+        delete r->town;
+        r->town = new TownInfo();
+        r->town->pop = 1959;
+        r->town->hab = 2422;
+        r->markets.push_back(new Market(Market::MarketType::M_SELL, I_GRAIN, 20, 60, 0, 5000, 30, 60));
+        r->markets.push_back(new Market(Market::MarketType::M_BUY, I_WINE, 100, 0, 2743, 8000, 0, 63));
+        return r;
+    };
+
+    "an empty market adds no development points"_test = [&make_village]
+    {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        ARegion *r = make_village(helper);
+        r->town->pop = 3000;                // wine is on the market now, nobody buys it
+        r->markets[0]->activity = 20;       // 20 grain sold
+        TownGrowthRules rules;
+        rules.dev_food_points_pct = 150;
+
+        expect(r->TallyTownMarkets(rules).points == 30_i)
+            << "20 grain x 1.5 points; the empty wine market must not multiply it";
+    };
+
+    "a trade market below the town threshold is not in the demand"_test = [&make_village]
+    {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        ARegion *r = make_village(helper);
+        const TownGrowthRules rules;
+        const int food_demand = 2 * r->food_effective_amount(r->markets[0]);
+
+        expect(r->TallyTownMarkets(rules).tot == food_demand)
+            << "town 1959 < 2743: wine is not on sale, so it must not be in tot";
+
+        r->town->pop = 3000;
+        expect(r->TallyTownMarkets(rules).tot == 2 * r->food_effective_amount(r->markets[0]) + 4 * 63)
+            << "town above 2743: wine counts with 4 x maxamt";
+    };
+
+    "demand on sale counts what the market had this turn"_test = [&make_village]
+    {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        ARegion *r = make_village(helper);
+        r->town->pop = 3000;
+        r->markets[1]->amount = 3;          // 5 on sale, 2 of them bought
+        r->markets[1]->activity = 2;
+        TownGrowthRules rules;
+        rules.trade_demand_on_sale_pct = 300;
+        const int food = 2 * r->food_effective_amount(r->markets[0]);
+
+        expect(r->TallyTownMarkets(rules).tot == food + 4 * 15) << "3 x 5 on sale, below maxamt 63";
+        expect(r->TallyTownMarkets(rules).points == 24_i) << "2 wine bought x 12 points";
+        rules.dev_trade_bought_points_pct = 500;
+        expect(r->TallyTownMarkets(rules).points == 10_i) << "2 wine bought x 5 points";
+
+        r->markets[1]->amount = 28;         // 30 on sale: 3 x 30 = 90 is capped at maxamt
+        expect(r->TallyTownMarkets(rules).tot == food + 4 * 63) << "never above the full market";
+
+        rules.trade_demand_on_sale_pct = 0;
+        r->markets[1]->amount = 3;
+        expect(r->TallyTownMarkets(rules).tot == food + 4 * 63) << "0 counts the full market at once";
+    };
+};
+
+ut::suite<"Economy - Development ladder"> development_ladder_suite = []
+{
+    using namespace ut;
+
+    // Development 70, no roads: boundary sqrt(37.5 x 140) = 72.46.
+    "below the floor there is no gain"_test = []
+    {
+        expect(development_ladder_expectation(10, 70, 0, 15) == 0.0_d);
+        expect(development_ladder_expectation(0, 70, 0, 15) == 0.0_d);
+    };
+
+    "at or above the boundary the gain is 3"_test = []
+    {
+        expect(development_ladder_expectation(73, 70, 0, 15) == 3.0_d);
+        expect(development_ladder_expectation(500, 70, 0, 15) == 3.0_d);
+    };
+
+    "between floor and boundary the gain grows with the points"_test = []
+    {
+        const double low = development_ladder_expectation(30, 70, 0, 15);
+        const double high = development_ladder_expectation(50, 70, 0, 15);
+        expect(low > 0.9 && low < 1.0) << "30 points: about +1";
+        expect(high > low && high < 3.0);
+    };
+
+    "roads lower the boundary"_test = []
+    {
+        expect(development_ladder_expectation(40, 70, 40, 15)
+               > development_ladder_expectation(40, 70, 0, 15));
+    };
+
+    "a certain or impossible ladder draws no random number"_test = []
+    {
+        expect(roll_development_ladder(0.0) == 0_i);
+        expect(roll_development_ladder(3.0) == 3_i);
+        expect(roll_development_ladder(2.0) == 2_i);
     };
 };

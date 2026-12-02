@@ -3,6 +3,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include <algorithm>
+#include <cmath>
 #include <string_view>
 #include <type_traits>
 #include "game.h"
@@ -1101,8 +1102,7 @@ void ARegion::UpdateEditRegion()
     // redo markets and entertainment/tax income for extra people.
     SetIncome();
     for (auto& m : markets) {
-        // Trade goods and food use town->pop; other markets use total Population()
-        int pop = (town && (ItemDefs[m->item].type & (IT_TRADE | IT_FOOD))) ? town->pop : Population();
+        int pop = (town && market_follows_town(m->item)) ? town->pop : Population();
         m->post_turn(pop, Wages());
         // Food markets scale supply through village/town/city tiers based on town->pop
         if (town && (ItemDefs[m->item].type & IT_FOOD) && m->type == Market::MarketType::M_SELL)
@@ -1468,6 +1468,85 @@ int entertainment_dev_divisor(int towntype)
 }
 
 /**
+ * @brief True when the market's size follows the town's population.
+ *
+ * Trade goods and food are sized by town->pop (Market::post_turn() is called with it);
+ * every other market is sized by the region's total Population(). TallyTownMarkets()
+ * checks each market's threshold against the same population, so a market counts in the
+ * town's demand exactly when it has goods.
+ *
+ * @param item item of the market
+ * @return true for IT_TRADE and IT_FOOD items
+ */
+bool market_follows_town(const int item)
+{
+    return (ItemDefs[item].type & (IT_TRADE | IT_FOOD)) != 0;
+}
+
+/**
+ * @brief Sum one turn of market activity of the town: growth numerator, denominator
+ *        and development points.
+ *
+ * A market counts when the population it follows (market_follows_town()) is above its
+ * minpop. Per market, amt gets the weighted activity, tot the weighted demand, points
+ * activity × the rule's dev_*_points_pct / 100:
+ * - town sells a trade good (M_BUY): amt 4 × activity; demand 4 × maxamt, or with
+ *   rules.trade_demand_on_sale_pct 4 × min(pct × on_sale / 100, maxamt), where on_sale
+ *   is what the market had this turn (amount + activity, since buying takes goods off
+ *   amount); an unlimited market (amount -1) keeps maxamt; dev_trade_bought_points_pct;
+ * - town buys food (M_SELL): amt 1.5 × activity; demand 2 × food_effective_amount()
+ *   for grain and livestock (not fish); dev_food_points_pct;
+ * - town buys a trade good: amt = activity; dev_trade_sold_points_pct;
+ * - town buys a normal good: amt = activity; dev_normal_points_pct.
+ * Other M_BUY markets (men, leaders, normal goods for sale) count nothing.
+ *
+ * @param rules town growth parameters of the ruleset
+ * @return amt and tot for TownGrowth(), points to add to improvement
+ * @note Needs a town. Entertainment points are added by TownGrowth(), not here.
+ * @example Village 1959 + region 875, wine minpop 2743, nothing bought, 20 grain sold:
+ *          wine is not on sale (the town is below 2743), so it adds nothing; grain adds
+ *          amt 30, tot 2 × food demand, points 30 with dev_food_points_pct 150.
+ * @example trade_demand_on_sale_pct 300, wine maxamt 63: 9 on sale -> demand 4 × 27;
+ *          30 on sale -> 4 × min(90, 63) = 4 × 63, the full market.
+ * @see TownGrowth(), market_follows_town()
+ */
+TownMarketTally ARegion::TallyTownMarkets(const TownGrowthRules& rules) const
+{
+    TownMarketTally tally;
+    for (const Market* m : markets) {
+        const int pop = market_follows_town(m->item) ? town->pop : population + town->pop;
+        if (pop <= m->minpop) continue;
+        const int type = ItemDefs[m->item].type;
+
+        if (m->type == Market::MarketType::M_BUY) {
+            if (!(type & IT_TRADE)) continue;
+            tally.amt += 4 * m->activity;
+            // Buying takes goods off amount, so what was on sale this turn is amount + activity.
+            // A multiple of it, capped at the full market, lets a new good enter gradually.
+            const int pct = rules.trade_demand_on_sale_pct;
+            const int demand = (pct > 0 && m->amount >= 0)
+                ? std::min(pct * (m->amount + m->activity) / 100, m->maxamt)
+                : m->maxamt;
+            tally.tot += 4 * demand;
+            tally.points += m->activity * rules.dev_trade_bought_points_pct / 100;
+            continue;
+        }
+
+        if (type & IT_FOOD) {
+            tally.amt += (3 * m->activity) / 2;
+            // Grain and livestock are the mandatory food; fish is not in the demand.
+            if (m->item != I_FISH) tally.tot += 2 * food_effective_amount(m);
+            tally.points += m->activity * rules.dev_food_points_pct / 100;
+        } else {
+            tally.amt += m->activity;
+            if (type & IT_TRADE) tally.points += m->activity * rules.dev_trade_sold_points_pct / 100;
+            else if (type & IT_NORMAL) tally.points += m->activity * rules.dev_normal_points_pct / 100;
+        }
+    }
+    return tally;
+}
+
+/**
  * @brief Calculate target town population based on market trading activity
  *
  * Market terminology:
@@ -1475,24 +1554,16 @@ int entertainment_dev_divisor(int towntype)
  * - M_SELL market: Player SELLS to town (report shows "Wanted")
  *
  * Formula: tarpop = town->pop + (CITY_POP × amt / tot)
- * Where:
- *   amt = weighted sum of market activity
- *   tot = weighted sum of effective food capacity + trade capacity
- *
- * Market activity weights:
- *   M_BUY + IT_TRADE: 4×
- *   M_SELL + IT_FOOD: 2×
- *   M_SELL + other: 1×
- *
- * Tot (mandatory) calculation:
- *   M_BUY + IT_TRADE: 4× maxamt
- *   M_SELL + IT_FOOD (m->item != I_FISH): 2× food_effective_amount()
+ * Where amt and tot come from TallyTownMarkets(): amt = weighted market activity,
+ * tot = weighted demand (food and trade goods). The markets' development points
+ * (TownMarketTally::points) and the entertainment points are added to improvement here.
  *
  * Constraints:
  *   if (amt > tot) amt = tot
- *   if (tarpop > CITY_POP) tarpop = CITY_POP
+ *   tarpop <= 4 × town->hab
  *
  * @return Target population for town growth calculation
+ * @see TallyTownMarkets(), entertainment_dev_divisor()
  */
 int ARegion::TownGrowth()
 {
@@ -1500,59 +1571,10 @@ int ARegion::TownGrowth()
 
     // Starting Cities don't grow (Nexus cities)
     if (!IsStartingCity()) {
-        // amt = weighted sum of market activity (numerator)
-        // tot = weighted sum of mandatory item capacity (denominator)
-        int amt = 0;
-        int tot = 0;
-        for (const auto& m : markets) {
-            // Only count markets if population exceeds minpop threshold
-            if (Population() > m->minpop) {
-
-                // M_BUY: Player BUYS from town (town SELLS)
-                if (m->type == Market::MarketType::M_BUY) {
-                    // Only IT_TRADE items count
-                    if (ItemDefs[m->item].type & IT_TRADE) {
-                        amt += 4 * m->activity;      // 4× weight
-                        tot += 4 * m->maxamt;        // Count in denominator
-                        improvement += 3 * amt;      // Generate development
-                    }
-                    // Non-trade M_BUY items don't affect growth
-
-                // M_SELL: Player SELLS to town (town BUYS)
-                } else { // m->type == M_SELL
-                    // Add to amt based on item type
-                    if (ItemDefs[m->item].type & IT_FOOD) {
-                        // Food growth weight reduced 2x -> 1.5x. The tot
-                        // denominator below stays at 2x, so food pulls ~75% of
-                        // its former population growth per unit sold to town.
-                        amt += (3 * m->activity) / 2;  // 1.5× weight for food
-                    } else {
-                        amt += m->activity;          // 1× weight for non-food
-                    }
-
-                    // Add to tot ONLY for mandatory food (NOT FISH!)
-                    // GRAIN and LIVESTOCK are mandatory, FISH is not
-                    // Use food_effective_amount() so tot scales with town tier,
-                    // keeping the supply/demand ratio consistent at all town sizes.
-                    if ((ItemDefs[m->item].type & IT_FOOD) && (m->item != I_FISH)) {
-                        tot += 2 * food_effective_amount(m);
-                    }
-
-                    // Trade goods also generate development
-                    if (ItemDefs[m->item].type & IT_TRADE) {
-                        improvement += 3 * amt;  // Trade goods: 3× (highest)
-                    }
-                    // Food goods generate moderate development
-                    else if (ItemDefs[m->item].type & IT_FOOD) {
-                        improvement += amt / 3;  // Food goods: ~0.33×
-                    }
-                    // Other normal goods generate development
-                    else if (ItemDefs[m->item].type & IT_NORMAL) {
-                        improvement += amt;  // Normal goods: 1×
-                    }
-                }
-            }
-        }
+        const TownMarketTally tally = TallyTownMarkets(ruleset_config().town_growth);
+        int amt = tally.amt;
+        const int tot = tally.tot;
+        improvement += tally.points;
 
         // Entertainment production contribution to improvement (size-dependent
         // weight, see entertainment_dev_divisor): entertainment helps small
@@ -1963,6 +1985,56 @@ void ARegion::Migrate()
 }
 
 /**
+ * @brief Expected development gain of a town this turn under the ladder roll.
+ *
+ * The boundary T is the number of points at which the three independent rolls always
+ * give +3: they need scaled - development >= development - roads, and scaled ≈ points² / 37.5,
+ * so T = sqrt(37.5 × (2 × development - roads)). With r = min(1, points / T) and floor f:
+ *   expected = 0 when r <= f, else 3 × (r - f) / (1 - f).
+ *
+ * @param points improvement points of the turn (unscaled)
+ * @param development current development of the region
+ * @param roads RoadDevelopment() of the region
+ * @param floor_pct share of T, in %, below which there is no gain
+ * @return expected gain, 0.0 to 3.0
+ * @example development 70, no roads, floor 15: T ≈ 72; 11 points -> 0, 31 -> ≈ 1, 72 -> 3
+ * @see roll_development_ladder(), ARegion::PostTurn()
+ */
+double development_ladder_expectation(const int points, const int development, const int roads,
+                                      const int floor_pct)
+{
+    if (points <= 0) return 0.0;
+    const double boundary = std::sqrt(37.5 * std::max(1, 2 * development - roads));
+    const double ratio = std::min(1.0, points / boundary);
+    const double floor = floor_pct / 100.0;
+    if (ratio <= floor) return 0.0;
+    return 3.0 * (ratio - floor) / (1.0 - floor);
+}
+
+/**
+ * @brief Roll the development ladder: up to three steps, each must succeed for the next.
+ *
+ * Step i (0, 1, 2) succeeds with chance clamp(expected - i, 0, 1); the first failure ends
+ * the ladder. The mean gain equals `expected`. A step of chance 0 or 1 draws no random number.
+ *
+ * @param expected expected gain from development_ladder_expectation()
+ * @return gain, 0 to 3
+ * @example expected 1.4: the first step always, the second with 40 %, the third never
+ * @see development_ladder_expectation()
+ */
+int roll_development_ladder(const double expected)
+{
+    int gain = 0;
+    for (int step = 0; step < 3; step++) {
+        const double chance = std::clamp(expected - step, 0.0, 1.0);
+        if (chance <= 0.0) break;
+        if (chance < 1.0 && rng::get_random(1000) >= chance * 1000) break;
+        gain++;
+    }
+    return gain;
+}
+
+/**
  * @brief End-of-turn region maintenance and economy updates
  *
  * Called after all orders are processed. Updates:
@@ -1975,6 +2047,9 @@ void ARegion::Migrate()
  * - Production resources
  * - Unit PostTurn processing
  *
+ * @note Development: a town with TownGrowthRules::dev_ladder grows by the ladder roll
+ *       (development_ladder_expectation(), roll_development_ladder()); other regions keep
+ *       three independent rolls of chance (scaled - development) / (development - roads).
  * @note This is where Market::post_turn() recalculates recruitment markets
  * @note After market update, regions without a settlement apply the
  *       WILDERNESS_LEADER_CHANCE roll for leader availability
@@ -1987,18 +2062,26 @@ void ARegion::PostTurn()
     if (Globals->DECAY) DoDecayCheck();
 
     /* Development increase due to player activity */
-    // scale improvement
-    float imp1 = improvement / 25;
-    int imp2 = (improvement * 2 + 15) / 3;
-    improvement = (int) (imp1 * imp2);
-    // development increase possible?
-    if (improvement > development) {
-        int diff = improvement - development;
-        /* Let road development increase chance of improvement */
-        int progress = development - RoadDevelopment();
-        /* Three chances to improve */
-        for (int a=0; a<3; a++) if (rng::get_random(progress) < diff) development++;
+    const TownGrowthRules& growth_rules = ruleset_config().town_growth;
+    if (town && growth_rules.dev_ladder) {
+        const double expected = development_ladder_expectation(
+            improvement, development, RoadDevelopment(), growth_rules.dev_ladder_floor_pct);
+        development += roll_development_ladder(expected);
         if (development > maxdevelopment) maxdevelopment = development;
+    } else {
+        // scale improvement
+        float imp1 = improvement / 25;
+        int imp2 = (improvement * 2 + 15) / 3;
+        improvement = (int) (imp1 * imp2);
+        // development increase possible?
+        if (improvement > development) {
+            int diff = improvement - development;
+            /* Let road development increase chance of improvement */
+            int progress = development - RoadDevelopment();
+            /* Three chances to improve */
+            for (int a=0; a<3; a++) if (rng::get_random(progress) < diff) development++;
+            if (development > maxdevelopment) maxdevelopment = development;
+        }
     }
 
     /* Development increase for very poor regions */
@@ -2046,8 +2129,7 @@ void ARegion::PostTurn()
 
     /* update markets */
     for (auto& m : markets) {
-        // Trade goods and food use town->pop; other markets use total Population()
-        int pop = (town && (ItemDefs[m->item].type & (IT_TRADE | IT_FOOD))) ? town->pop : Population();
+        int pop = (town && market_follows_town(m->item)) ? town->pop : Population();
         m->post_turn(pop, Wages());
         // Food markets scale supply through village/town/city tiers based on town->pop
         if (town && (ItemDefs[m->item].type & IT_FOOD) && m->type == Market::MarketType::M_SELL)
