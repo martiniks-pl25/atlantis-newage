@@ -1549,7 +1549,7 @@ void Game::RunAProduction(ARegion *r, Production *p)
             amt -= ubucks;
             attempted -= uatt;
             u->items.SetNum(po->item, u->items.GetNum(po->item) + ubucks);
-            u->faction->DiscoverItem(po->item, 0, 1);
+            if (ubucks > 0) u->faction->DiscoverItem(po->item, 0, 1);
             p->activity += ubucks;
             po->target -= ubucks;
             if (po->target > 0) {
