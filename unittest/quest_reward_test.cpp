@@ -152,6 +152,37 @@ ut::suite<"QuestReward"> quest_reward_suite = [] {
     };
 
     // -----------------------------------------------------------------------
+    // Test: redemption of a never-seen reward queues its item description
+    "QUEST reward reveals the item description"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ClearRewardPools();
+        AddRewardEquipment(I_MSWORD);
+
+        ARegion *r = helper.get_region(0, 0, 0);
+        setup_hall_with_mayor(helper, r);
+
+        Faction *fac = helper.create_faction("Player");
+        Unit *u = helper.create_unit(fac, r);
+        give_tokens_and_debt(u, r, 1);
+        issue_quest_order(u, 1, QuestOrder::CAT_EQUIPMENT);
+
+        expect(eq(fac->items.GetNum(I_MSWORD), 0)) << "item unknown before redemption";
+
+        helper.run_quest_orders();
+
+        expect(gt(u->items.GetNum(I_MSWORD), 0)) << "reward received";
+        expect(eq(fac->items.GetNum(I_MSWORD), 2)) << "item recorded as fully known";
+
+        bool shown = false;
+        for (const auto &show : fac->itemshows)
+            if (show.item == I_MSWORD && show.full) shown = true;
+        expect(shown) << "full item report queued";
+    };
+
+    // -----------------------------------------------------------------------
     // Test 3: RESOURCE category only gives resource items
     "CAT_RESOURCE gives only resource items"_test = [] {
         UnitTestHelper helper;

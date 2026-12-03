@@ -383,6 +383,7 @@ void Game::Do1Steal(ARegion *r, Object *o, Unit *u)
 
     u->items.SetNum(so->item, u->items.GetNum(so->item) + amt);
     tar->items.SetNum(so->item, tar->items.GetNum(so->item) - amt);
+    if (amt > 0) u->faction->DiscoverItem(so->item, 0, 1);
 
     string temp = u->name + " steals " + item_string(so->item, amt) + " from " + tar->name + ".";
     for(const auto f : seers) {
@@ -3824,6 +3825,7 @@ void Game::RunQuestOrders()
                     }
                     u->items.SetNum(I_BOUNTY, tokens_in_unit - paid);
                     u->items.SetNum(reward.type, u->items.GetNum(reward.type) + reward.num);
+                    f->DiscoverItem(reward.type, 0, 1);
 
                     std::string msg = "Turns in " + tokens_str(paid) + " at the Town Hall of " + r->name;
                     if (discounted > 0 && full == 0)

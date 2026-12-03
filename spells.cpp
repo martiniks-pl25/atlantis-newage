@@ -1908,6 +1908,7 @@ int Game::RunTransmutation(ARegion *r, Unit *u)
     if (num < order->number) u->error("CAST: Can't create that many.");
     u->ConsumeShared(source, num);
     u->items.SetNum(order->item, u->items.GetNum(order->item) + num);
+    if (num > 0) u->faction->DiscoverItem(order->item, 0, 1);
     u->event("Transmutes " + item_string(source, num) + " into " + item_string(order->item, num) + ".", "spell");
 
     return 1;
