@@ -2275,7 +2275,10 @@ Location *Game::DoAMoveOrder(Unit *unit, ARegion *region, Object *obj)
 
     // Check deep ocean restriction for SWIMMERS_COASTAL_ONLY
     // Only apply to units that are actually swimming (not in ships, not flying, not walking)
+    // Wandering monsters (U_WMON) swim everywhere, open ocean included: krakens,
+    // merfolk and living water live at sea. Player swimmers stay coastal-only.
     if (Globals->SWIMMERS_COASTAL_ONLY &&
+        unit->type != U_WMON &&
         unit->MoveType(newreg) == M_SWIM &&
         !unit->CanSwimTo(newreg)) {
         unit->error("MOVE: Can only swim in coastal waters and lakes.");
