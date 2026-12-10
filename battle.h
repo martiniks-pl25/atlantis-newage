@@ -141,7 +141,7 @@ class Battle
 
         int Run(
             Events* events, ARegion *region, Unit *att, std::list<Location *>& atts,
-            Unit *tar, std::list<Location *>& defs, int ass
+            Unit *tar, std::list<Location *>& defs, int ass, bool secret_dungeon = false
         );
         void FreeRound(Army *,Army *, int ass = 0);
         void NormalRound(int,Army *,Army *);

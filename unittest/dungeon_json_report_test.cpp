@@ -8,7 +8,7 @@
 
 namespace ut = boost::ut;
 
-// Dungeon identity in the JSON report (format 1.2.0).
+// Dungeon identity and name in the JSON report.
 //
 // Same fixture as dungeon_lifecycle_test.cpp: the unit-test world has no real
 // LEVEL_DUNGEON array, so ordinary surface regions stand in for a dungeon room
@@ -20,6 +20,7 @@ static DungeonInstance make_instance(DungeonSlotState state, ARegion *surf, AReg
 {
     DungeonInstance d;
     d.id = 7;
+    d.name = "Bellgrave Ruins";
     d.type = DungeonType::DUNGEON_SKELETON_RUINS;
     d.state = state;
     d.surface_region_num = surf->num;
@@ -73,6 +74,8 @@ ut::suite<"DungeonJsonReport"> dungeon_json_report_suite = [] {
         expect(j.contains("dungeon")) << "a live dungeon room carries its identity";
         expect(j["dungeon"]["id"] == 7_i);
         expect(j["dungeon"]["type"] == std::string("Skeleton Ruins"));
+        expect(j["dungeon"]["name"] == std::string("The Bellgrave Ruins"));
+        expect(!j["dungeon"].contains("surface"));
         expect(j["dungeon"]["state"] == std::string("open"));
     };
 
@@ -87,13 +90,16 @@ ut::suite<"DungeonJsonReport"> dungeon_json_report_suite = [] {
         ARegion *room = helper.get_region(0, 2, 0);
         helper.create_unit(fac, room);
 
-        helper.inject_dungeon(make_instance(DungeonSlotState::DYING, surf, room));
+        auto legacy = make_instance(DungeonSlotState::DYING, surf, room);
+        legacy.name.clear();
+        helper.inject_dungeon(legacy);
         DungeonReportIndex dungeons(helper.game_object().activeDungeons);
 
         json j;
         room->build_json_report(j, fac, helper.get_month(), helper.get_regions(), &dungeons);
 
         expect(j["dungeon"]["id"] == 7_i);
+        expect(j["dungeon"]["name"] == std::string("Skeleton Ruins"));
         expect(j["dungeon"]["state"] == std::string("closing"))
             << "a DYING dungeon must read closing, not open";
     };
@@ -143,7 +149,7 @@ ut::suite<"DungeonJsonReport"> dungeon_json_report_suite = [] {
         }
     };
 
-    "the entrance and exit objects carry the dungeon id"_test = [] {
+    "the entrance and exit objects carry the dungeon id and name"_test = [] {
         UnitTestHelper helper;
         helper.initialize_game();
         helper.setup_turn();
@@ -166,7 +172,9 @@ ut::suite<"DungeonJsonReport"> dungeon_json_report_suite = [] {
         expect(entrance != nullptr) << "the surface entrance must be reported";
         if (entrance) {
             expect((*entrance)["dungeon"]["id"] == 7_i);
+            expect((*entrance)["dungeon"]["name"] == std::string("The Bellgrave Ruins"));
             expect((*entrance)["dungeon"]["type"] == std::string("Skeleton Ruins"));
+            expect(!(*entrance)["dungeon"].contains("surface"));
         }
         expect(surf_report.contains("dungeon") == false)
             << "the surface region is not a room, so the region body gets no dungeon";
@@ -175,7 +183,11 @@ ut::suite<"DungeonJsonReport"> dungeon_json_report_suite = [] {
         room->build_json_report(room_report, fac, helper.get_month(), helper.get_regions(), &dungeons);
         const json *exit = find_structure(room_report, 43);
         expect(exit != nullptr) << "the inner exit must be reported";
-        if (exit) expect((*exit)["dungeon"]["id"] == 7_i);
+        if (exit) {
+            expect((*exit)["dungeon"]["id"] == 7_i);
+            expect((*exit)["dungeon"]["name"] == std::string("The Bellgrave Ruins"));
+            expect(!(*exit)["dungeon"].contains("surface"));
+        }
     };
 
     "the faction report plumbs the index into its regions"_test = [] {

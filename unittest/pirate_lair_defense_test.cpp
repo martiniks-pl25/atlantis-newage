@@ -4,6 +4,7 @@
 #include "aregion.h"
 #include "army.h"
 #include "object.h"
+#include "rng.hpp"
 #include "testhelper.hpp"
 
 namespace ut = boost::ut;
@@ -137,6 +138,64 @@ ut::suite<"PirateLairDefense"> pirate_lair_defense_suite = [] {
         // base (20 + rand(20) + 1) / 2 is 10..20; ×2 -> 20..40.
         expect(n >= 20_i && n <= 40_i)
             << "a ×2 lair crew must be 20-40 pirates, got " << n;
+    };
+
+    "new Island garrisons scale by turn within shelter including the bosun"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto &game = helper.game_object();
+        helper.set_ruleset_specific_data({{"pirate_lair_spawn_mult", 200}});
+        const auto old_manpower = ObjectDefs[O_ISLE];
+        game.ModifyObjectManpower(O_ISLE, 120, old_manpower.capacity, old_manpower.sailors, old_manpower.maxMages);
+
+        const SpawnRules rules {
+            .crew_growth_start_turn = 20,
+            .crew_growth_full_turn = 60,
+            .crew_growth_max_pct = 200,
+        };
+        const int base_crew = find_monster(ItemDefs[I_PIRATES].abr, false)->get().number;
+        ARegion *r = helper.get_region(0, 0, 0);
+
+        for (bool has_bosun : {false, true}) {
+            r->type = has_bosun ? R_OCEAN : R_LAKE;
+            // Choose the maximum roll to exercise the shelter cap.
+            int seed = 0;
+            for (; seed < 4096; ++seed) {
+                rng::seed_random(seed);
+                if (has_bosun && rng::get_random(5) != 0) continue;
+                if (rng::get_random(base_crew) == base_crew - 1) break;
+            }
+            expect(seed < 4096_i);
+            if (seed == 4096) continue;
+
+            for (int turn : {20, 40, 60, 61}) {
+                game.year = (turn - 1) / 12 + 1;
+                game.month = (turn - 1) % 12;
+                auto *lair = new Object(r);
+                lair->type = O_ISLE;
+                lair->num = r->buildingseq++;
+                r->objects.push_back(lair);
+
+                rng::seed_random(seed);
+                helper.run_make_pirate_lair(lair, rules);
+                int pirates = 0;
+                int bosuns = 0;
+                for (auto *unit : lair->units) {
+                    pirates += unit->items.GetNum(I_PIRATES);
+                    bosuns += unit->items.GetNum(I_PIRATE_BOSUN);
+                }
+                const int base_garrison = 2 * (has_bosun ? base_crew * 3 / 2 : base_crew);
+                const int growth_pct = turn == 20 ? 100 : (turn == 40 ? 150 : 200);
+                const int expected_bosuns = has_bosun ? 1 : 0;
+                expect(bosuns == expected_bosuns);
+                expect(pirates == std::min(base_garrison * growth_pct / 100, 120 - expected_bosuns));
+                expect(pirates + bosuns <= 120_i);
+            }
+        }
+
+        game.ModifyObjectManpower(O_ISLE, old_manpower.protect, old_manpower.capacity,
+                                  old_manpower.sailors, old_manpower.maxMages);
     };
 
     // Monsters start with GUARD_AVOID, which keeps a unit out of an attack its

@@ -20,13 +20,14 @@ using json = nlohmann::json;
 #include "dungeon.h"
 
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
 #include <iosfwd>
 
-#define CURRENT_ATL_VER MAKE_ATL_VER(5, 2, 11) // 5.2.11: Object::pirate_promote_timer (pirate promotion cooldown)
-#define JSON_REPORT_VERSION MAKE_ATL_VER(1, 4, 0) // 1.4.0: statistics[] sorted into sections, each entry carries "category". 1.3.0: item _stats.mount (combat terrains). 1.2.0: top-level levels geometry, regions[].observation, date.turn. 1.1.0: GM report gets engine/name/number/date; O_NONE removed; clean semver; object_reports structured fields
+#define CURRENT_ATL_VER MAKE_ATL_VER(5, 2, 12) // 5.2.12: persistent dungeon names and ID counter
+#define JSON_REPORT_VERSION MAKE_ATL_VER(1, 5, 0) // 1.5.0: dungeon names in room and structure identity
 
 // Object number namespaces: buildings use 1..(FLEET_NUM_START-1), fleets use FLEET_NUM_START+.
 // TODO: raise to 200 on next server restart (update shipseq init and BUILD scan limit together).
@@ -227,7 +228,7 @@ private:
     int MakeWMon(ARegion *pReg);
     void MakeLMon(Object *pObj);
     int MakePirateFleet(ARegion *pReg, const SpawnRules& rules = ruleset_config().pirates.spawn);
-    void MakePirateLair(Object *pObj);
+    void MakePirateLair(Object *pObj, const SpawnRules& rules = ruleset_config().pirates.spawn);
     // The pirates of a pirate lair fight as one crew (GUARD_NONE).
     // RallyPirateLairs() applies it to every lair, once per turn from PreProcessTurn().
     void RallyPirateLair(Object *lair);
@@ -415,6 +416,7 @@ public:
     // Active dungeon instances; serialized in DUNGEONS section of game.dat.
     std::vector<DungeonInstance> activeDungeons;
     int nextDungeonId = 1;
+    std::set<std::string> usedDungeonNames;
 
     // Per-turn cache for the pirate map-chance ramp — computed once in
     // UpdateMapChanceRamp() (called from PreProcessTurn()), read by every battle
@@ -627,6 +629,7 @@ public:
     // cells of the shared LEVEL_DUNGEON grid — the range check is plain
     // coordinate distance and knows nothing about instance boundaries.
     int find_dungeon_instance_for_region(int region_num);
+    bool is_pirate_hideout_room(const ARegion *region);
     // battle.cpp — see docs/PIRATE_MAP_CHANCE_RAMP_PLAN.md
     void UpdateMapChanceRamp(const MapDropRules& rules = ruleset_config().pirates.map_drop);
     void try_spawn_dungeon();
@@ -636,7 +639,8 @@ public:
     void populate_dungeon(const DungeonInstance &d);
     ARegion* find_pirate_hideout_spot(ARegion* origin);
     bool spawn_pirate_hideout(ARegion* origin, Unit* u);
-    void read_dungeons(std::istream &f);
+    void ensure_dungeon_names();
+    bool read_dungeons(std::istream &f, bool require_naming);
     void write_dungeons(std::ostream &f);
 
     // Processing regions grow after production phase
@@ -674,6 +678,9 @@ public:
     // meet in one region merge under a newly promoted captain. Runs once per turn
     // before EnsureElitePirateQuests(). See docs/PIRATE_PROMOTION_AND_ELITE_AI_DESIGN.md.
     void PromotePirateFleets(const PromotionRules& rules = ruleset_config().pirates.promotion);
+    // One world scan: the sea/lake hex count and the living pirate captains, total
+    // and deep. Shared by the promotion ceiling and the born-elite spawn gate.
+    void CountPirateCaptains(int& water_hexes, int& total, int& deep);
     // Create a HUNT_PIRATE quest for the given captain (unconditional).
     void TryCreatePirateHuntQuest(Unit *cap);
     // Each turn: fill open HUNT_PIRATE quest slots from uncovered captains (unconditional).

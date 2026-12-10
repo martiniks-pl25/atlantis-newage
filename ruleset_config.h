@@ -86,12 +86,42 @@ struct PromotionRules {
     /// served, not how many eventually carry one.
     int bosun_chance = 30;
     int captain_crew = 120;  ///< effective crew at which a fleet with a bosun earns a captain
-    /// Captain ceiling = max(1, water_hexes * this / 1000).
+    /// Captain ceiling = max(1, water_hexes * this / 1000). Born captains spend the
+    /// same ceiling as earned ones: MakePirateFleet refuses the born elite when full.
     int elite_captain_per_mille = 10;
     /// Share of the ceiling reserved for the surface; the deep holds the rest.
     int elite_captain_surface_share_pct = 67;
     bool merge   = true; ///< let two eligible captainless fleets merge
     int cooldown = 6;    ///< turns a fleet waits after its captain died (set in Army::Lose)
+
+    /**
+     * @brief Living-captain ceiling for a world with the given amount of water.
+     *
+     * One formula for both places that spend the ceiling: the promotion pass
+     * (PromotePirateFleets) and the born-elite spawn gate (MakePirateFleet), so a
+     * spawned captain can never overspend the budget an earned one draws from.
+     *
+     * @param water_hexes regions whose terrain similar_type is R_OCEAN or R_LAKE,
+     *                    counted across every level
+     * @return max(1, water_hexes * elite_captain_per_mille / 1000)
+     */
+    [[nodiscard]] constexpr int captain_ceiling(const int water_hexes) const noexcept
+    {
+        return std::max(1, water_hexes * elite_captain_per_mille / 1000);
+    }
+
+    /**
+     * @brief Share of the captain ceiling the levels below the surface may hold.
+     *
+     * Takes the water count so both ceilings come from one world scan.
+     *
+     * @param water_hexes regions whose terrain similar_type is R_OCEAN or R_LAKE
+     * @return captain_ceiling(water_hexes) * (100 - elite_captain_surface_share_pct) / 100
+     */
+    [[nodiscard]] constexpr int deep_ceiling(const int water_hexes) const noexcept
+    {
+        return captain_ceiling(water_hexes) * (100 - elite_captain_surface_share_pct) / 100;
+    }
 };
 
 /**
@@ -110,10 +140,13 @@ struct MapDropRules {
 };
 
 /**
- * @brief Pirate fleet generation (Game::MakePirateFleet, npc.cpp).
+ * @brief Pirate fleet and island garrison generation (npc.cpp).
  */
 struct SpawnRules {
     int elite_spawn_pct = 10; ///< % chance a newly spawned fleet is born elite (captain + bosun)
+    int crew_growth_start_turn = 0; ///< Last turn with the base crew size.
+    int crew_growth_full_turn = 1;  ///< First turn with the full crew multiplier.
+    int crew_growth_max_pct = 100;  ///< Crew size as % of the base roll at full growth.
 };
 
 /**
@@ -164,6 +197,9 @@ struct PirateRules {
         && p.promotion.elite_captain_surface_share_pct <= 100
         && p.promotion.cooldown >= 0
         && p.spawn.elite_spawn_pct >= 0 && p.spawn.elite_spawn_pct <= 100
+        && p.spawn.crew_growth_start_turn >= 0
+        && p.spawn.crew_growth_full_turn > p.spawn.crew_growth_start_turn
+        && p.spawn.crew_growth_max_pct >= 100
         && p.whistle.break_pct >= 0 && p.whistle.break_pct <= 100;
 }
 

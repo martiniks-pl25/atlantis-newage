@@ -4,6 +4,11 @@
 #include <utility>
 #include <unordered_map>
 #include <iosfwd>
+#include <string>
+#include <string_view>
+
+class ARegion;
+class Object;
 
 // Dynamic Dungeon System — types, constants, dungeon type table.
 // See docs/DUNGEON_SYSTEM_DESIGN.md for full design.
@@ -22,7 +27,7 @@ enum class DungeonGenStyle { BFS_NETWORK, DFS_CORRIDOR };
 
 struct DungeonTypeDef {
     const char *name;           // theme name, e.g. "Skeleton Ruins"
-    const char *entrance_name;  // O_DUNGEON_ENTRANCE display name on surface
+    const char *flavor;         // entrance description for this theme
 
     int rooms_min, rooms_max;   // R_DUNGEON room count range (8×8 cell has 32 hexes)
 
@@ -100,6 +105,7 @@ struct DungeonInstance {
     DungeonType      type        = DungeonType::DUNGEON_SKELETON_RUINS;
     DungeonSlotState state       = DungeonSlotState::FREE;
     int              phase_turn  = 0;       // turn when transitioned to DYING
+    std::string      name;                  // unique name without its article
 
     int cell_x = 0, cell_y = 0;            // grid cell in dungeon level (0..width/CELL_SIZE-1, 0..height/CELL_SIZE-1)
 
@@ -147,6 +153,10 @@ private:
 // Tuning constants — all dungeon knobs in one place.
 // ---------------------------------------------------------------------------
 namespace dungeon {
+    std::string phrase_name(std::string_view name);
+    std::string_view bare_name(const DungeonInstance &d);
+    std::string display_name(const DungeonInstance &d);
+
     // Grid: 8×8 coordinate cell = 32 real hexes per cell
     constexpr int CELL_SIZE = 8;
 

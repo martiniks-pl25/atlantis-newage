@@ -28,7 +28,14 @@
 #include "object.h"
 #include "items.h"
 
+#include <set>
 #include <string>
+#include <vector>
+
+enum class DungeonType;
+
+const std::vector<std::string> &dungeonNamePool(DungeonType type);
+std::string getDungeonName(DungeonType type, int id, const std::set<std::string> &used);
 
 std::string getAbstractName();
 std::string getEthnicName(const Ethnicity etnos);

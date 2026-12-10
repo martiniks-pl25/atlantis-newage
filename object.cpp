@@ -265,6 +265,7 @@ void Object::build_json_report(json& j, Faction *fac, int obs, int truesight,
             if (const DungeonInstance *d = dungeons->object(region->num, num)) {
                 container["dungeon"] = {
                     { "id", d->id },
+                    { "name", dungeon::display_name(*d) },
                     { "type", DungeonTypeDefs[(int)d->type].name }
                 };
             }

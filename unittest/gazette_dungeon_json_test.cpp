@@ -1,10 +1,12 @@
 #include "external/boost/ut.hpp"
 #include "external/nlohmann/json.hpp"
+#include "battle.h"
 #include "game.h"
 #include "gamedata.h"
 #include "dungeon.h"
 #include "aregion.h"
 #include "object.h"
+#include "quests.h"
 #include "testhelper.hpp"
 
 #include <filesystem>
@@ -19,13 +21,19 @@ using namespace std;
 // ---------------------------------------------------------------------------
 // Gazette JSON — dungeon events, dungeon register, and per-type settlement
 // breakdown. Times JSON gains three additive keys:
-//   - events[].highlight       (dungeon events: the type and surface region)
+//   - events[].highlight       (dungeon events: the name and surface region)
 //   - "dungeons"               (every non-pirate dungeon still alive)
 //   - settlement_stats["uncontrolled_by_type"] / ["contested_by_type"]
 // See docs/plans/2026-09-18-gazette-dungeon-registry.md.
 // ---------------------------------------------------------------------------
 
 namespace {
+    struct WorldEventsEnabled {
+        int previous = Globals->WORLD_EVENTS;
+        WorldEventsEnabled() { Globals->WORLD_EVENTS = 1; }
+        ~WorldEventsEnabled() { Globals->WORLD_EVENTS = previous; }
+    };
+
     const char *dungeon_subtype(DungeonEventType t) {
         switch (t) {
             case DungeonEventType::SPAWN:       return "spawn";
@@ -52,11 +60,11 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
 
     // -----------------------------------------------------------------------
     // Every dungeon phase produces an event whose subtype is the phase name,
-    // whose highlight is exactly {type, region}, and whose text contains both
+    // whose highlight is exactly {name, region}, and whose text contains both
     // phrases (so the portal can find them and set them in bold).
     // -----------------------------------------------------------------------
     "dungeon events carry subtype and highlight for every phase"_test = [] {
-        const char *type = "Skeleton Ruins";
+        const char *name = "Bellgrave Ruins";
         const char *region = "Greywood";
         DungeonEventType phases[] = {
             DungeonEventType::SPAWN, DungeonEventType::BOSS_KILLED,
@@ -66,7 +74,7 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
             for (int i = 0; i < 40; i++) {
                 DungeonFact f;
                 f.event_type = phase;
-                f.dungeon_type_name = type;
+                f.dungeon_name = name;
                 f.region_name = region;
                 list<Event> events;
                 f.GetEvents(events);
@@ -75,9 +83,9 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
                 const Event &e = events.front();
                 expect(e.subtype == dungeon_subtype(phase));
                 expect(e.highlight.size() == 2_ul);
-                expect(e.highlight[0] == type);
+                expect(e.highlight[0] == name);
                 expect(e.highlight[1] == region);
-                expect(e.text.find(type) != string::npos);
+                expect(e.text.find("the Bellgrave Ruins") != string::npos);
                 expect(e.text.find(region) != string::npos);
             }
         }
@@ -91,7 +99,7 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
         Events events;
         auto *df = new DungeonFact();
         df->event_type = DungeonEventType::SPAWN;
-        df->dungeon_type_name = "Demon Pit";
+        df->dungeon_name = "Demon Pit";
         df->region_name = "Ashenvale";
         events.AddFact(df);
         auto *pf = new PirateSightingFact();
@@ -139,8 +147,9 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
         ARegion *r2 = helper.get_region(1, 1, 0);
         ARegion *r3 = helper.get_region(1, 3, 0);
 
-        helper.inject_dungeon(make_registry_dungeon(DungeonType::DUNGEON_DRAGON_LAIR,
-                                                    DungeonSlotState::ACTIVE, r0->num));
+        auto lair = make_registry_dungeon(DungeonType::DUNGEON_DRAGON_LAIR, DungeonSlotState::ACTIVE, r0->num);
+        lair.name = "Frostfang Lair";
+        helper.inject_dungeon(lair);
         helper.inject_dungeon(make_registry_dungeon(DungeonType::DUNGEON_SKELETON_RUINS,
                                                     DungeonSlotState::DYING, r1->num));
         helper.inject_dungeon(make_registry_dungeon(DungeonType::DUNGEON_KOBOLD_WARRENS,
@@ -153,10 +162,13 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
         expect(dungeons.is_array());
         expect(dungeons.size() == 2_ul) << "collapsed and pirate-hideout slots are skipped";
 
+        expect(dungeons[0].value("id", 0) == 999);
+        expect(dungeons[0].value("name", string()) == "The Frostfang Lair");
         expect(dungeons[0].value("type", string()) == "Dragon Lair");
         expect(dungeons[0].value("region", string()) == r0->name);
         expect(dungeons[0].value("state", string()) == "open");
         expect(dungeons[1].value("type", string()) == "Skeleton Ruins");
+        expect(dungeons[1].value("name", string()) == "Skeleton Ruins");
         expect(dungeons[1].value("region", string()) == r1->name);
         expect(dungeons[1].value("state", string()) == "closing");
     };
@@ -173,6 +185,164 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
 
         expect(dungeons.is_array());
         expect(dungeons.empty());
+    };
+
+    "the gazette never announces the closure or collapse of a pirate hideout"_test = [] {
+        for (auto phase : {DungeonEventType::BOSS_KILLED, DungeonEventType::DECAYING,
+                           DungeonEventType::COLLAPSING}) {
+            UnitTestHelper helper;
+            helper.initialize_game();
+            helper.setup_turn();
+            auto *surface = helper.get_region(1, 1, 0);
+            auto *room = helper.get_region(0, 2, 0);
+            auto *other = helper.get_region(1, 3, 0);
+            auto d = make_registry_dungeon(DungeonType::DUNGEON_PIRATE_HIDEOUT, DungeonSlotState::ACTIVE,
+                                           surface->num);
+            d.name = "Saltglass Cove";
+            d.room_nums = { room->num };
+            const auto &type = DungeonTypeDefs[static_cast<int>(d.type)];
+            if (phase == DungeonEventType::DECAYING) {
+                helper.create_monster(room, I_PIRATE_KING, 1);
+                d.spawn_turn = helper.turn_number() - type.max_lifetime_turns;
+            }
+            if (phase == DungeonEventType::COLLAPSING) {
+                d.state = DungeonSlotState::DYING;
+                d.phase_turn = helper.turn_number() - type.dying_turns;
+            }
+            helper.inject_dungeon(d);
+
+            auto ruins = make_registry_dungeon(DungeonType::DUNGEON_SKELETON_RUINS, DungeonSlotState::ACTIVE,
+                                               other->num);
+            ruins.id = 998;
+            ruins.name = "Ashvault Ruins";
+            helper.inject_dungeon(ruins);
+            helper.run_process_dungeons();
+
+            auto *events = helper.game_object().events;
+            const auto out = events->WriteJSON("World", "January", 1, {});
+            const auto issue = json::parse(out);
+            expect(issue["events"].size() == 1_ul);
+            expect(out.find("Ashvault Ruins") != string::npos);
+            expect(out.find("Saltglass Cove") == string::npos);
+            if (phase == DungeonEventType::COLLAPSING) expect(helper.dungeon_count() == 1_ul);
+            else expect(helper.get_dungeon(0).state == DungeonSlotState::DYING);
+        }
+    };
+
+    "a bounty for a pirate officer does not publish the hidden cove"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto *room = helper.get_region(0, 2, 0);
+        auto *surface = helper.get_region(1, 1, 0);
+        room->level->levelType = ARegionArray::LEVEL_DUNGEON;
+        room->type = R_DUNGEON;
+        auto d = make_registry_dungeon(DungeonType::DUNGEON_PIRATE_HIDEOUT, DungeonSlotState::ACTIVE, surface->num);
+        d.name = "Saltglass Cove";
+        d.room_nums = { room->num };
+        room->set_name(dungeon::display_name(d));
+        helper.inject_dungeon(d);
+
+        auto *captain = helper.create_monster(room, I_PIRATE_CAPTAIN, 1);
+        auto quest = make_shared<Quest>();
+        quest->num = 1;
+        quest->scope = Quest::SCOPE_GLOBAL;
+        quest->subtype = Quest::GLOBAL_BOSS_HUNT;
+        quest->target = captain->num;
+        quest->created_turn = 1;
+        quests.push_back(quest);
+        expect(helper.build_pirates_json().empty());
+
+        auto *player = helper.create_faction("Bounty Hunters");
+        helper.create_unit(player, surface);
+        helper.setup_reports();
+        json report;
+        player->build_json_report(report, &helper.game_object(), nullptr);
+        const auto &bounties = report["bounty_quests"]["global"];
+        expect(bounties.size() == 1_ul);
+        expect(bounties.dump().find("Saltglass Cove") == string::npos);
+    };
+
+    "battle reports keep the location of a hideout private in the gazette"_test = [] {
+        struct Scenario {
+            const char *category;
+            bool pirate_attacker;
+            bool pirate_defender;
+            bool assassination;
+            bool secret;
+        };
+        const Scenario scenarios[] = {
+            {"monster_hunt", false, true, false, true},
+            {"monster_aggression", true, false, false, true},
+            {"battle", false, false, false, true},
+            {"assassination", false, false, true, true},
+            {"monster_hunt", false, true, false, false}
+        };
+        for (const auto &scenario : scenarios) {
+            UnitTestHelper helper;
+            helper.initialize_game();
+            helper.setup_turn();
+            WorldEventsEnabled world_events;
+            auto *room = helper.get_region(0, 2, 0);
+            auto *surface = helper.get_region(1, 1, 0);
+            helper.clear_npc_units_in_region(room);
+            room->level->levelType = ARegionArray::LEVEL_DUNGEON;
+            room->type = R_DUNGEON;
+            auto d = make_registry_dungeon(scenario.secret ? DungeonType::DUNGEON_PIRATE_HIDEOUT
+                                                          : DungeonType::DUNGEON_SKELETON_RUINS,
+                                           DungeonSlotState::ACTIVE, surface->num);
+            d.name = scenario.secret ? "Saltglass Cove" : "Bellgrave Ruins";
+            d.room_nums = { room->num };
+            room->set_name(dungeon::display_name(d));
+            helper.inject_dungeon(d);
+
+            Unit *attacker = scenario.pirate_attacker ? helper.create_monster(room, I_PIRATES, 2)
+                : helper.create_unit(helper.create_faction("Explorers"), room);
+            Unit *defender = scenario.pirate_defender ? helper.create_monster(room, I_PIRATES, 2)
+                : helper.create_unit(helper.create_faction("Defenders"), room);
+            if (!scenario.pirate_attacker && !scenario.assassination) {
+                attacker->SetMen(I_LEADERS, 200);
+                attacker->items.SetNum(I_MSWORD, 200);
+            }
+            if (!scenario.pirate_attacker) helper.set_skill_level(attacker, S_COMBAT, 5);
+            auto *fort = new Object(room);
+            fort->type = O_FORT;
+            fort->num = 42;
+            fort->incomplete = 0;
+            fort->set_name("Private Fort");
+            room->objects.push_back(fort);
+            defender->MoveUnit(fort);
+
+            Faction *player = scenario.pirate_attacker ? defender->faction : attacker->faction;
+            auto &game = helper.game_object();
+            auto result = game.RunBattle(room, attacker, defender, scenario.assassination,
+                                         0, scenario.assassination ? TRIGGER_ASSASSINATION : TRIGGER_ATTACK_ORDER);
+            expect(result != BATTLE_IMPOSSIBLE);
+            if (result == BATTLE_IMPOSSIBLE) continue;
+
+            const auto out = game.events->WriteJSON("World", "January", 1, {});
+            const auto issue = json::parse(out);
+            bool found = false;
+            for (const auto &event : issue["events"]) {
+                if (event.value("category", string()) != scenario.category) continue;
+                found = true;
+                const auto message = event.value("text", string());
+                expect(message.find(scenario.secret ? "the depths" : d.name) != string::npos);
+            }
+            expect(found);
+            if (scenario.secret) {
+                const auto public_text = game.events->Write("World", "January", 1);
+                const auto coordinates = "(" + to_string(room->xloc) + "," + to_string(room->yloc);
+                for (const auto *content : {&out, &public_text}) {
+                    expect(content->find("Saltglass") == string::npos);
+                    expect(content->find("Private") == string::npos);
+                    expect(content->find(coordinates) == string::npos);
+                }
+            }
+            json report;
+            game.battles.back()->build_json_report(report, player);
+            expect(report.dump().find(d.name) != string::npos);
+        }
     };
 
     // -----------------------------------------------------------------------

@@ -587,8 +587,8 @@ Faction *Game::CheckVictory()
     // Publish GLOBAL_BOSS_HUNT quests (pirate captains) to the gazette each turn.
     for (const auto& q : quests) {
         if (q->subtype != Quest::GLOBAL_BOSS_HUNT) continue;
-        Location *l = regions.FindUnit(q->target);
-        if (!l) continue;
+        std::unique_ptr<Location> l(regions.FindUnit(q->target));
+        if (!l || is_pirate_hideout_room(l->region)) continue;
         std::string message = "Quest: ";
         message += l->unit->name;
         message += " commands the pirate galley '";
@@ -599,7 +599,6 @@ Faction *Game::CheckVictory()
         message += l->region->name;
         message += ". Bring proof of their destruction and claim the bounty!";
         write_times_article(message);
-        delete l;
     }
 
     if(rulesetSpecificData.value("victory_type", "") == "city_vote") {
@@ -1917,7 +1916,7 @@ const std::optional<std::string> ARegion::movement_forbidden_by_ruleset(Unit *u,
 // --- Global Boss Hunt helpers ---
 
 /**
- * @brief Creates a GLOBAL_BOSS_HUNT quest for the given pirate captain unit.
+ * @brief Creates a GLOBAL_BOSS_HUNT quest for a pirate captain aboard a fleet.
  *
  * Called at spawn time from MakePirateFleet() and each turn from
  * EnsureElitePirateQuests(). Creates at most one quest per captain.
@@ -1925,6 +1924,8 @@ const std::optional<std::string> ARegion::movement_forbidden_by_ruleset(Unit *u,
  * quest_setup has not yet populated boss_targets (e.g. in unit tests).
  */
 void Game::TryCreatePirateHuntQuest(Unit *cap) {
+    if (!cap->object || !cap->object->IsFleet()) return;
+
     for (const auto& q : quests) {
         if (q->subtype == Quest::GLOBAL_BOSS_HUNT && q->target == cap->num) return;
     }
@@ -1944,11 +1945,11 @@ void Game::TryCreatePirateHuntQuest(Unit *cap) {
 }
 
 /**
- * @brief Each turn: ensures every elite pirate captain has a GLOBAL_BOSS_HUNT quest.
+ * @brief Ensures every elite pirate captain aboard a fleet has a GLOBAL_BOSS_HUNT quest.
  *
  * Runs after GrowWMons() in PostProcessTurn(). Walks all I_PIRATE_CAPTAIN units
- * in the monster faction and creates a quest for any uncovered captain (1:1 mapping,
- * no cap, no probabilistic gating). Mirrors pirate_sighting at game.cpp:1197.
+ * in the monster faction. TryCreatePirateHuntQuest checks that the target is
+ * aboard a fleet and has no existing quest.
  */
 void Game::EnsureElitePirateQuests() {
     for (const auto r : regions) {

@@ -155,7 +155,7 @@ public:
     int fortificationType;
 
     bool in_dungeon = false;
-    std::string dungeon_type_name;
+    std::string dungeon_name;  // location as a phrase, or "the depths" for a hidden cove
 
     int outcome;    // BATTLE_LOST, BATTLE_WON, BATTLE_DRAW
 };
@@ -168,6 +168,7 @@ class AssassinationFact : public FactBase {
         void GetEvents(std::list<Event> &events);
 
         EventLocation location;
+        bool in_dungeon = false;
         // BattleSide victim;
 
         int outcome;    // BATTLE_LOST, BATTLE_WON, BATTLE_DRAW
@@ -261,7 +262,7 @@ public:
     void GetEvents(std::list<Event> &events) override;
 
     DungeonEventType event_type;
-    std::string dungeon_type_name;  // e.g. "Skeleton Ruins"
+    std::string dungeon_name;       // name without its article
     std::string region_name;        // surface region name
 };
 

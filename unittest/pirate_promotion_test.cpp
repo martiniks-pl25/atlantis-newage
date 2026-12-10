@@ -793,6 +793,108 @@ ut::suite<"PiratePromotion"> pirate_promotion_suite = [] {
     };
 
     // -----------------------------------------------------------------------
+    // Born-elite spawn gate: a spawned captain spends the same world ceiling as
+    // an earned one. The stub ruleset's map has five sea hexes at most, so the
+    // ceiling floors at 1 and a single living captain fills it.
+    // -----------------------------------------------------------------------
+    "a born elite is downgraded to a regular fleet when the captain ceiling is full"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        make_all_water(helper);
+
+        ARegion *held = helper.get_region(0, 2, 0);
+        Unit *born = helper.create_npc_pirate_fleet(held, 75);
+        helper.create_npc_pirate_captain(held, born->object);
+
+        ARegion *r = helper.get_region(1, 3, 0);
+        helper.run_make_pirate_fleet(r, SpawnRules{ .elite_spawn_pct = 100 });
+
+        expect(count_fleets(r) == 1_i)
+            << "the fleet still spawns when the ceiling refuses the elite";
+        expect(count_item_in_region(r, I_PIRATE_CAPTAIN) == 0_i)
+            << "a full ceiling must refuse the born captain";
+        expect(count_item_in_region(r, I_PIRATE_BOSUN) == 0_i)
+            << "the born bosun rides with the refused captain";
+
+        Object *fleet = r->objects.back();
+        expect(that % fleet->GetNumShips(I_COG) == 1)
+            << "the downgraded fleet is a regular Cog";
+        expect(that % fleet->GetNumShips(I_GALLEY) == 0)
+            << "a Galley is born only with its captain";
+    };
+
+    "a born elite keeps its captain while the ceiling has room"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        make_all_water(helper);
+
+        ARegion *r = helper.get_region(0, 2, 0);
+        helper.run_make_pirate_fleet(r, SpawnRules{ .elite_spawn_pct = 100 });
+
+        expect(count_item_in_region(r, I_PIRATE_CAPTAIN) == 1_i)
+            << "an empty ceiling lets the roll through";
+        expect(count_item_in_region(r, I_PIRATE_BOSUN) == 1_i)
+            << "an elite is born with a captain and a bosun";
+
+        Object *fleet = r->objects.back();
+        expect(that % fleet->GetNumShips(I_GALLEY) == 1)
+            << "the elite hull is a Galley";
+        expect(that % fleet->GetNumShips(I_COG) == 0);
+    };
+
+    "new pirate crews grow by turn and fit their hull with any officers"_test = [] {
+        const int base_crew = find_monster(ItemDefs[I_PIRATES].abr, false)->get().number;
+        // Use the largest crew roll so the late elite needs the capacity limit.
+        int seed = 0;
+        for (; seed < 256; ++seed) {
+            rng::seed_random(seed);
+            rng::get_random(100);
+            if (rng::get_random(base_crew) == base_crew - 1) break;
+        }
+        expect(seed < 256_i);
+        if (seed == 256) return;
+
+        struct Scenario {
+            int turn;
+            int crew_pct;
+        };
+        for (auto [turn, crew_pct] : {Scenario{19, 100}, Scenario{20, 100}, Scenario{40, 150},
+                                     Scenario{60, 200}, Scenario{61, 200}}) {
+            UnitTestHelper helper;
+            helper.initialize_game();
+            helper.setup_turn();
+            make_all_water(helper);
+            helper.game_object().year = (turn - 1) / 12 + 1;
+            helper.game_object().month = (turn - 1) % 12;
+
+            SpawnRules rules {
+                .elite_spawn_pct = 0,
+                .crew_growth_start_turn = 20,
+                .crew_growth_full_turn = 60,
+                .crew_growth_max_pct = 200,
+            };
+            ARegion *regular = helper.get_region(0, 2, 0);
+            rng::seed_random(seed);
+            helper.run_make_pirate_fleet(regular, rules);
+            expect(count_item_in_region(regular, I_PIRATES) == base_crew * crew_pct / 100);
+            Object *cog = regular->objects.back();
+            expect(cog->FleetLoad() <= cog->FleetCapacity());
+
+            ARegion *elite = helper.get_region(1, 3, 0);
+            rules.elite_spawn_pct = 100;
+            rng::seed_random(seed);
+            helper.run_make_pirate_fleet(elite, rules);
+            expect(count_item_in_region(elite, I_PIRATE_CAPTAIN) == 1_i);
+            expect(count_item_in_region(elite, I_PIRATE_BOSUN) == 1_i);
+            expect(count_item_in_region(elite, I_PIRATES) == std::min(base_crew * 3 * crew_pct / 100, 118));
+            Object *galley = elite->objects.back();
+            expect(galley->FleetLoad() <= galley->FleetCapacity());
+        }
+    };
+
+    // -----------------------------------------------------------------------
     // Save format: the cooldown field is version-gated.
     // -----------------------------------------------------------------------
     "the promotion cooldown survives a write/read round trip"_test = [] {

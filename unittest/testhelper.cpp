@@ -157,8 +157,8 @@ void UnitTestHelper::run_call_pirates(ARegion *region, Unit *caster, const Whist
     game.RunCallPirates(region, caster, rules);
 }
 
-void UnitTestHelper::run_make_pirate_lair(Object *obj) {
-    game.MakePirateLair(obj);
+void UnitTestHelper::run_make_pirate_lair(Object *obj, const SpawnRules& rules) {
+    game.MakePirateLair(obj, rules);
 }
 
 Object *UnitTestHelper::create_empty_fleet(ARegion *region, int ship_type, const std::string& fleet_name) {

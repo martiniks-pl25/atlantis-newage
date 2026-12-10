@@ -291,13 +291,22 @@ ut::suite<"DungeonLifecycle"> dungeon_lifecycle_suite = [] {
         Unit *boss = helper.create_unit(mon, room);
         boss->items.SetNum(I_ETTIN, 3);
 
-        // Observer standing on the surface entrance hex.
+        // A surface observer, a Farsight observer and two units of one faction inside.
         Faction *player = helper.create_faction("Watchers");
         helper.create_unit(player, surf);
+        Faction *seer = helper.create_faction("Seers");
+        auto *sight = new Farsight();
+        sight->faction = seer;
+        sight->level = 1;
+        surf->farsees.push_back(sight);
+        Faction *explorers = helper.create_faction("Explorers");
+        helper.create_unit(explorers, room);
+        helper.create_unit(explorers, room);
 
         int max_life = DungeonTypeDefs[(int)DungeonType::DUNGEON_KOBOLD_WARRENS].max_lifetime_turns;
         DungeonInstance d =
             make_dungeon_instance(DungeonSlotState::ACTIVE, 0, surf, room, 42);
+        d.name = "Copperroot Warrens";
         d.spawn_turn = helper.turn_number() - max_life;  // exactly expired
         helper.inject_dungeon(d);
 
@@ -313,12 +322,28 @@ ut::suite<"DungeonLifecycle"> dungeon_lifecycle_suite = [] {
             if (obj->num == 42) { entrance_found = true; break; }
         expect(!entrance_found) << "entrance object must be removed from surface region";
 
-        bool notified = false;
-        for (const auto &ev : player->events)
-            if (ev.message.find("has decayed and sealed shut") != std::string::npos)
-                notified = true;
-        expect(notified)
-            << "surface observers must be told the entrance sealed itself";
+        for (auto *observer : {player, seer}) {
+            int notices = 0;
+            for (const auto &ev : observer->events) {
+                if (ev.category != "dungeon") continue;
+                ++notices;
+                expect(ev.message.find("the Copperroot Warrens") != std::string::npos);
+                expect(ev.message.find("has sealed with age") != std::string::npos);
+                expect(ev.region == nullptr);
+            }
+            expect(notices == 1) << "each observer must be told why the entrance sealed";
+        }
+        int warnings = 0;
+        for (const auto &ev : explorers->events) {
+            if (ev.category != "dungeon") continue;
+            ++warnings;
+            expect(ev.message.find("the Copperroot Warrens has sealed. The Exit is still open.")
+                   != std::string::npos);
+            const auto turns = DungeonTypeDefs[static_cast<int>(d.type)].dying_turns;
+            expect(ev.message.find(std::to_string(turns) + " turns to leave.") != std::string::npos);
+            expect(ev.region == nullptr);
+        }
+        expect(warnings == 1) << "warn once per faction on the same turn the entrance seals";
     };
 
     // -----------------------------------------------------------------------

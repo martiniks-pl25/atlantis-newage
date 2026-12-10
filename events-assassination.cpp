@@ -1,4 +1,5 @@
 #include "events.h"
+#include "dungeon.h"
 #include "logger.hpp"
 #include "astring.h"
 
@@ -45,13 +46,13 @@ const vector<string> FEELING = {
 void AssassinationFact::GetEvents(std::list<Event> &events) {
     std::ostringstream buffer;
 
-    buffer
-        << (rng::one_of(SENTIMENT) | filter::capitalize)
-        << " news were coming from the"
-        << " " << this->location.GetTerrainName(true)
-        << " of " << this->location.province
-        << "."
-        ;
+    buffer << (rng::one_of(SENTIMENT) | filter::capitalize) << " news were coming from ";
+    if (in_dungeon) {
+        buffer << dungeon::phrase_name(location.province);
+    } else {
+        buffer << "the " << location.GetTerrainName(true) << " of " << location.province;
+    }
+    buffer << ".";
 
     buffer
         << " " << (rng::one_of(LOCALS) | filter::capitalize)

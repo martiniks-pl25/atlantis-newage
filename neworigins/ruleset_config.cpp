@@ -8,9 +8,14 @@ const RulesetConfig& ruleset_config()
         .pirates = {
             .treasure_map = { .decipher_chance = 30 },
             .recruit = { .intake_up = 4, .intake_down = 2, .pop_cost = 2 },
-            .promotion = { .bosun_chance = 10 },
+            .promotion = { .bosun_chance = 10, .elite_captain_per_mille = 20 },
             .map_drop = { .chance_cap = 60, .hideout_soft_cap_percent = 7 },
-            .spawn = { .elite_spawn_pct = 4 },
+            .spawn = {
+                .elite_spawn_pct = 4,
+                .crew_growth_start_turn = 20,
+                .crew_growth_full_turn = 60,
+                .crew_growth_max_pct = 200,
+            },
         },
         .dungeons = { .level = { .width = 128, .height = 32 } },
         .map = {

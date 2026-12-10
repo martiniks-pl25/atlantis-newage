@@ -199,14 +199,14 @@ const Event monsterHunt(BattleFact* fact) {
             "Bold explorers cleared a path through {D}, cutting down the {M} that stood in their way.",
         };
         static const std::vector<std::string> LOST = {
-            "A party of adventurers was lost in the depths of {D}. None survived to tell the tale.",
+            "A party of adventurers was lost within {D}. None survived to tell the tale.",
             "The {M} of {D} has claimed more victims. The dungeon keeps its secrets.",
             "Screams were heard echoing from {D}. The {M} within suffered no challengers.",
         };
         const auto &tmpl = rng::one_of(fact->outcome == BATTLE_WON ? WON : LOST);
         std::string text = tmpl;
         size_t pos;
-        while ((pos = text.find("{D}")) != std::string::npos) text.replace(pos, 3, fact->dungeon_type_name);
+        while ((pos = text.find("{D}")) != std::string::npos) text.replace(pos, 3, fact->dungeon_name);
         while ((pos = text.find("{M}")) != std::string::npos) text.replace(pos, 3, fact->defender.unitName);
         return { .category = EventCategory::EVENT_MONSTER_HUNT, .score = 1, .text = text };
     }
@@ -271,7 +271,7 @@ const Event monsterAggresion(BattleFact* fact) {
         const auto &tmpl = rng::one_of(fact->outcome == BATTLE_WON ? WON : LOST);
         std::string text = tmpl;
         size_t pos;
-        while ((pos = text.find("{D}")) != std::string::npos) text.replace(pos, 3, fact->dungeon_type_name);
+        while ((pos = text.find("{D}")) != std::string::npos) text.replace(pos, 3, fact->dungeon_name);
         while ((pos = text.find("{M}")) != std::string::npos) text.replace(pos, 3, fact->attacker.unitName);
         return { .category = EventCategory::EVENT_MONSTER_AGGRESSION, .score = 1, .text = text };
     }
@@ -318,6 +318,8 @@ const Event monsterAggresion(BattleFact* fact) {
 
 const Event pvpBattle(BattleFact* fact) {
     std::ostringstream buffer;
+    const std::string place = fact->in_dungeon ? fact->dungeon_name
+        : "the " + fact->location.GetTerrainName(true) + " of " + fact->location.province;
 
     int total = fact->attacker.total + fact->defender.total;
     int totalLost = fact->attacker.lost + fact->defender.lost;
@@ -346,8 +348,7 @@ const Event pvpBattle(BattleFact* fact) {
         buffer
             << " " << rng::one_of(BATTLE)
             << " between " << rng::one_of(TWO_SIDES)
-            << " happened in the " << fact->location.GetTerrainName(true)
-            << " of " << fact->location.province;
+            << " happened in " << place;
 
         if (fact->outcome == BATTLE_DRAW) {
             buffer << " where neither side won.";
@@ -370,8 +371,7 @@ const Event pvpBattle(BattleFact* fact) {
         buffer
             << " " << rng::one_of(BATTLE)
             << " between " << rng::one_of(TWO_SIDES)
-            << " happened in the " << fact->location.GetTerrainName(true)
-            << " of " << fact->location.province
+            << " happened in " << place
             << " where " << lost << " " << strings::plural(lost, "combatant", "combatants")
             << " " << strings::plural(lost, "was", "were") << " killed.";
 
@@ -418,8 +418,7 @@ const Event pvpBattle(BattleFact* fact) {
         }
 
         buffer
-            << " happened in the " << fact->location.GetTerrainName(true)
-            << " of " << fact->location.province
+            << " happened in " << place
             << " where " << lost << " " << strings::plural(lost, "combatant", "combatants")
             << " " << strings::plural(lost, "was", "were") << " killed.";
 
@@ -456,8 +455,7 @@ const Event pvpBattle(BattleFact* fact) {
             << " an epic battle between"
             << " " << fact->attacker.factionName
             << " and " << fact->defender.factionName
-            << " happened in the " << fact->location.GetTerrainName(true)
-            << " of " << fact->location.province
+            << " happened in " << place
             << " where " << lost << " " << strings::plural(lost, "combatant", "combatants")
             << " " << strings::plural(lost, "was", "were") << " killed."
             ;
@@ -499,6 +497,8 @@ const Event pvpBattle(BattleFact* fact) {
         else buffer << " the " << mark->title;
 
         buffer << ".";
+    } else if (fact->in_dungeon) {
+        buffer << " This battle will be known as Battle in " << place << ".";
     } else {
         buffer
             << " This battle will known as Battle in the"

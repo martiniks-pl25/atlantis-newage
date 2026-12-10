@@ -101,7 +101,7 @@ public:
     // CAST CALL_PIRATES with explicit whistle rules (activate_spell uses the ruleset's)
     void run_call_pirates(ARegion *region, Unit *caster, const WhistleRules& rules);
     // Spawn pirates into a lair object via the real path (Game::MakePirateLair)
-    void run_make_pirate_lair(Object *obj);
+    void run_make_pirate_lair(Object *obj, const SpawnRules& rules = ruleset_config().pirates.spawn);
     // Apply the lair crew rule to every object (Game::RallyPirateLairs)
     void run_rally_pirate_lairs() { game.RallyPirateLairs(); }
     // Create an empty fleet (no units) in region with the given ship type and name
@@ -198,6 +198,13 @@ public:
     }
     // Dungeon test helpers
     void inject_dungeon(const DungeonInstance &d) { game.activeDungeons.push_back(d); }
+    void ensure_dungeon_names() { game.ensure_dungeon_names(); }
+    bool read_dungeons(std::istream &input, bool require_naming = false) {
+        return game.read_dungeons(input, require_naming);
+    }
+    void write_dungeons(std::ostream &output) { game.write_dungeons(output); }
+    int next_dungeon_id() const { return game.nextDungeonId; }
+    const std::set<std::string> &used_dungeon_names() const { return game.usedDungeonNames; }
     void run_populate_dungeon(const DungeonInstance &d) { game.populate_dungeon(d); }
     int get_monfaction() { return game.monfaction; }
     size_t dungeon_count() { return game.activeDungeons.size(); }

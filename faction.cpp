@@ -1086,13 +1086,16 @@ void Faction::build_json_report(json& j, Game *game, size_t **citems) {
                 bool is_dungeon = (q->building < 0);
                 if (is_dungeon) {
                     int dtype = -(q->building + 1);
-                    std::string ename = DungeonTypeDefs[dtype].entrance_name;
-                    Location *bloc = game->regions.FindUnit(q->target);
+                    std::string_view name = DungeonTypeDefs[dtype].name;
+                    for (const auto &d : game->activeDungeons) {
+                        if (d.surface_region_num == q->regionnum && static_cast<int>(d.type) == dtype) {
+                            name = dungeon::bare_name(d);
+                            break;
+                        }
+                    }
+                    std::unique_ptr<Location> bloc(game->regions.FindUnit(q->target));
                     std::string boss = bloc ? bloc->unit->GetMonsterDisplayName() : "";
-                    std::string article = (!ename.empty() &&
-                        std::string("AEIOUaeiou").find(ename[0]) != std::string::npos)
-                        ? "An" : "A";
-                    std::string base = article + " " + ename + " has appeared near " + settlement + ".";
+                    std::string base = "Word comes of " + dungeon::phrase_name(name) + " near " + settlement + ".";
                     if (!boss.empty())
                         base += " Somewhere within lurks " + boss + ".";
                     return base + " The mayor of " + settlement + " seeks heroes to storm the dungeon!";
@@ -1161,8 +1164,8 @@ void Faction::build_json_report(json& j, Game *game, size_t **citems) {
                        ". The mayor of " + settlement + " offers a bounty for completing this road!";
             }
             if (q->subtype == Quest::GLOBAL_BOSS_HUNT) {
-                Location *loc = game->regions.FindUnit(q->target);
-                if (loc) {
+                std::unique_ptr<Location> loc(game->regions.FindUnit(q->target));
+                if (loc && !game->is_pirate_hideout_room(loc->region)) {
                     Unit    *cap = loc->unit;
                     ARegion *r   = loc->region;
                     // cap->object->name already contains "[num]"; cap->name already

@@ -27,10 +27,92 @@
 
 #include "game.h"
 #include "gamedata.h"
+#include "dungeon_names.hpp"
 
 #include <cctype>
+#include <cstdint>
 #include "rng.hpp"
 #include "string_filters.hpp"
+
+namespace {
+    std::vector<std::string> build_dungeon_name_pool(const dungeon_names::Vocabulary &words)
+    {
+        std::vector<std::string> pool;
+        std::set<std::string> seen;
+        for (auto prefix : words.prefixes) {
+            std::string lower_prefix(prefix);
+            lower_prefix.front() = static_cast<char>(lower_prefix.front() - 'A' + 'a');
+            for (auto ending : words.endings) {
+                if (lower_prefix.ends_with(ending) || ending.starts_with(lower_prefix)) continue;
+                std::string name = std::string(prefix) + std::string(ending) + " " + std::string(words.kind);
+                if (seen.insert(name).second) pool.push_back(std::move(name));
+            }
+        }
+        return pool;
+    }
+
+    std::uint64_t mix_dungeon_key(std::uint64_t key)
+    {
+        key += 0x9e3779b97f4a7c15ULL;
+        key = (key ^ (key >> 30)) * 0xbf58476d1ce4e5b9ULL;
+        key = (key ^ (key >> 27)) * 0x94d049bb133111ebULL;
+        return key ^ (key >> 31);
+    }
+
+    std::string dungeon_name_suffix(std::size_t ordinal)
+    {
+        if (ordinal > 3999) return std::to_string(ordinal);
+
+        constexpr std::pair<int, std::string_view> numerals[] = {
+            {1000, "M"}, {900, "CM"}, {500, "D"}, {400, "CD"}, {100, "C"}, {90, "XC"},
+            {50, "L"}, {40, "XL"}, {10, "X"}, {9, "IX"}, {5, "V"}, {4, "IV"}, {1, "I"}
+        };
+        std::string suffix;
+        for (auto [value, symbol] : numerals) {
+            while (ordinal >= static_cast<std::size_t>(value)) {
+                suffix += symbol;
+                ordinal -= value;
+            }
+        }
+        return suffix;
+    }
+}
+
+/** @brief Returns the themed pool in stable order, with duplicate names removed. */
+const std::vector<std::string> &dungeonNamePool(DungeonType type)
+{
+    using namespace dungeon_names;
+    static const std::array pools{
+        build_dungeon_name_pool(warrens), build_dungeon_name_pool(ruins),
+        build_dungeon_name_pool(pit), build_dungeon_name_pool(lair), build_dungeon_name_pool(cove)
+    };
+    return pools.at(static_cast<std::size_t>(type));
+}
+
+/**
+ * @brief Chooses an unused name without consuming the game's RNG.
+ * @param type Theme of the dungeon.
+ * @param id World-local dungeon identifier.
+ * @param used All previously assigned names, including collapsed dungeons.
+ * @return First free name from a circular scan starting at the mixed type/ID,
+ *         or the starting name with the first free suffix if the pool is full.
+ */
+std::string getDungeonName(DungeonType type, int id, const std::set<std::string> &used)
+{
+    const auto &pool = dungeonNamePool(type);
+    const auto key = (std::uint64_t{static_cast<std::uint32_t>(type)} << 32)
+                   | static_cast<std::uint32_t>(id);
+    const auto start = mix_dungeon_key(key) % pool.size();
+    for (std::size_t offset = 0; offset < pool.size(); ++offset) {
+        const auto &candidate = pool[(start + offset) % pool.size()];
+        if (!used.contains(candidate)) return candidate;
+    }
+    for (std::size_t ordinal = 2;; ++ordinal) {
+        auto candidate = pool[start] + " " + dungeon_name_suffix(ordinal);
+        if (!used.contains(candidate)) return candidate;
+    }
+}
+
 std::vector<std::string> aPrefAbstract = {
     "A", "Ab", "Ach", "Ad", "Ae", "Ag", "Ai", "Ak", "Al", "Am", "An", "Ap", "Ar", "As", "Ash", "At", "Ath", "Au", "Ay",
     "Ban", "Bar", "Brel", "Bren",

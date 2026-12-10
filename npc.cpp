@@ -347,6 +347,29 @@ bool pirate_avoids_city_ring(const ARegion *r)
     return false;
 }
 
+// Whether a region lies below the surface: underworld, underdeep and dungeon
+// levels all count as deep. The deep gets its own sub-ceiling of the captain
+// budget; the surface keeps the whole ceiling when the deep is empty.
+static bool pirate_region_is_deep(const ARegion *r)
+{
+    return !(r->level && r->level->levelType == ARegionArray::LEVEL_SURFACE);
+}
+
+/**
+ * @brief Scales the rolled number of pirates linearly between the growth turns.
+ * @param base_crew Number of pirates after applying fleet or garrison modifiers.
+ * @param turn World turn when the crew spawns.
+ * @param rules Start turn, full growth turn, and maximum crew percentage.
+ * @return Scaled count rounded down, before applying the hull or shelter limit.
+ */
+static long long scale_pirate_spawn_crew(int base_crew, int turn, const SpawnRules& rules)
+{
+    const int duration = rules.crew_growth_full_turn - rules.crew_growth_start_turn;
+    const int elapsed = std::clamp(turn, rules.crew_growth_start_turn,
+                                  rules.crew_growth_full_turn) - rules.crew_growth_start_turn;
+    return base_crew + base_crew * (rules.crew_growth_max_pct - 100LL) * elapsed / (100LL * duration);
+}
+
 /**
  * @brief Spawns a pirate fleet in an ocean region.
  *
@@ -355,21 +378,50 @@ bool pirate_avoids_city_ring(const ARegion *r)
  *
  * The fleet object is named via getPirateShipName(); boss units get personal names
  * via getPirateName(). Rank prefixes are added in GetMonsterDisplayName().
+ * The rolled crew grows linearly between the configured turns, rounding down.
+ * The hull limits the number of pirates after reserving weight for elite officers.
  *
  * @param pReg Ocean region where the fleet is created
  * @param rules Spawn tuning: elite_spawn_pct is the % chance the fleet is born
  *              elite (default: the ruleset's pirates.spawn)
  * @return 1 on success
+ *
+ * @note A born captain spends the same world ceiling as an earned one, so the
+ *       elite roll is honoured only while captain_ceiling() has room. A refused
+ *       roll still consumes its random draw and downgrades the fleet to a regular
+ *       Cog - spawns must never occupy the slots the promotion pass needs.
  */
 int Game::MakePirateFleet(ARegion *pReg, const SpawnRules& rules)
 {
     auto pmon = find_monster(ItemDefs[I_PIRATES].abr, false)->get();
     Faction *monfac = GetFaction(factions, monfaction);
     // Born-elite share: 0 spawns no elite fleets, 100 makes every spawned fleet elite.
-    const bool elite = (rng::get_random(100) < rules.elite_spawn_pct);
+    // The draw happens either way, so adding the ceiling gate does not shift the
+    // world's random stream.
+    bool elite = (rng::get_random(100) < rules.elite_spawn_pct);
+    if (elite) {
+        const PromotionRules& promo = ruleset_config().pirates.promotion;
+        int water_hexes = 0;
+        int captains = 0;
+        int deep_captains = 0;
+        CountPirateCaptains(water_hexes, captains, deep_captains);
+        const bool deep = pirate_region_is_deep(pReg);
+        const int captain_cap = promo.captain_ceiling(water_hexes);
+        const int deep_max = promo.deep_ceiling(water_hexes);
+        if (captains >= captain_cap || (deep && deep_captains >= deep_max)) {
+            elite = false;
+            logger::write("MakePirateFleet: elite roll suppressed at the captain ceiling "
+                + std::to_string(captains) + "/" + std::to_string(captain_cap)
+                + (deep ? " (deep " + std::to_string(deep_captains) + "/"
+                        + std::to_string(deep_max) + ")" : "")
+                + " at (" + std::to_string(pReg->xloc) + ","
+                + std::to_string(pReg->yloc) + ")");
+        }
+    }
 
-    int pira_count = (pmon.number + rng::get_random(pmon.number) + 1) / 2;
-    if (elite) pira_count *= 3;
+    int base_crew = (pmon.number + rng::get_random(pmon.number) + 1) / 2;
+    if (elite) base_crew *= 3;
+    const long long grown_crew = scale_pirate_spawn_crew(base_crew, TurnNumber(), rules);
 
     // Build the fleet object
     Object *fleet = new Object(pReg);
@@ -378,7 +430,10 @@ int Game::MakePirateFleet(ARegion *pReg, const SpawnRules& rules)
     fleet->set_name(getPirateShipName());
     fleet->AddShip(elite ? I_GALLEY : I_COG);
     pReg->objects.push_back(fleet);
-    fleet->FleetCapacity();
+    const int capacity = fleet->FleetCapacity();
+    const int officer_weight = elite ? ItemDefs[I_PIRATE_CAPTAIN].weight + ItemDefs[I_PIRATE_BOSUN].weight : 0;
+    const int crew_capacity = (capacity - officer_weight) / ItemDefs[I_PIRATES].weight;
+    const int pira_count = static_cast<int>(std::min<long long>(grown_crew, crew_capacity));
 
     // Main pirate crew
     Unit *u = GetNewUnit(monfac, 0);
@@ -425,13 +480,17 @@ int Game::MakePirateFleet(ARegion *pReg, const SpawnRules& rules)
  *
  * 80%: crew of pirates only.
  * 20%: crew (×1.5 pirates) + 1 bosun (FLAG_BEHIND).
+ * Lakes always spawn without a bosun. A sheltered Island uses the same
+ * turn-based growth curve as a new fleet, capped by its shelter slots
+ * including the bosun. This runs when the lair is populated.
  * The lair's pirates are then set to GUARD_NONE by RallyPirateLair(), so the
  * crew and the bosun join each other's attacks.
  *
  * @param pObj Lair object (e.g. O_ISLE) where pirates are placed
+ * @param rules Spawn tuning for the crew growth curve.
  * @see Game::RallyPirateLair()
  */
-void Game::MakePirateLair(Object *pObj)
+void Game::MakePirateLair(Object *pObj, const SpawnRules& rules)
 {
     auto pmon = find_monster(ItemDefs[I_PIRATES].abr, false)->get();
     Faction *monfac = GetFaction(factions, monfaction);
@@ -443,6 +502,12 @@ void Game::MakePirateLair(Object *pObj)
     // Ruleset multiplier so a ruleset can beef up lair garrisons without touching
     // the engine default (100 = unchanged). Valued in neworigins/extra.cpp.
     pira_count = (pira_count * rulesetSpecificData.value("pirate_lair_spawn_mult", 100)) / 100;
+    const int shelter = ObjectDefs[pObj->type].protect;
+    if (pObj->type == O_ISLE && shelter > 0) {
+        const long long grown_crew = scale_pirate_spawn_crew(pira_count, TurnNumber(), rules);
+        const int crew_slots = shelter - static_cast<int>(has_bosun);
+        pira_count = static_cast<int>(std::min<long long>(grown_crew, crew_slots));
+    }
 
     // Main pirate crew
     Unit *u = GetNewUnit(monfac, 0);
@@ -1090,6 +1155,39 @@ static bool pirate_fleet_has_bosun(Object *fleet)
 }
 
 /**
+ * @brief One world scan: the sea-hex count and the living pirate captains.
+ *
+ * The captain ceiling scales with how much water the world has, not with a
+ * drifting fleet count, so both numbers come out of the same pass. The promotion
+ * pass calls this once per turn; the born-elite spawn gate calls it per elite
+ * roll, which keeps a spawn and a promotion from overspending the same budget.
+ *
+ * @param water_hexes receives regions whose terrain similar_type is R_OCEAN or
+ *                    R_LAKE, counted across every level
+ * @param total receives living units of the monster faction holding I_PIRATE_CAPTAIN
+ * @param deep receives the share of those below the surface
+ *
+ * @see PromotionRules::captain_ceiling(), Game::MakePirateFleet()
+ */
+void Game::CountPirateCaptains(int& water_hexes, int& total, int& deep)
+{
+    water_hexes = 0;
+    total = 0;
+    deep = 0;
+    for (const auto r : regions) {
+        if (TerrainDefs[r->type].similar_type == R_OCEAN
+            || TerrainDefs[r->type].similar_type == R_LAKE) water_hexes++;
+        const bool below = pirate_region_is_deep(r);
+        for (const auto o : r->objects)
+            for (const auto u : o->units)
+                if (u->faction->num == monfaction && u->items.GetNum(I_PIRATE_CAPTAIN) > 0) {
+                    total++;
+                    if (below) deep++;
+                }
+    }
+}
+
+/**
  * @brief Matures pirate fleets: earns bosuns, earns captains, and merges pairs.
  *
  * Runs once per turn in PostProcessTurn(), after GrowWMons() and before
@@ -1119,6 +1217,9 @@ static bool pirate_fleet_has_bosun(Object *fleet)
  *
  * @note Officers spawn at the crew unit's own `free`, FLAG_BEHIND, named via
  *       getPirateName() - the same way MakePirateFleet builds a born captain.
+ * @note The ceiling counts born captains as well as earned ones, and
+ *       MakePirateFleet() honours it too, so a spawned elite can never
+ *       overspend the budget this pass draws from.
  *
  * @param rules Promotion tuning: crew thresholds, bosun roll, captain ceiling,
  *              rendezvous switch (default: the ruleset's pirates.promotion)
@@ -1131,16 +1232,7 @@ void Game::PromotePirateFleets(const PromotionRules& rules)
     const int bosun_crew = rules.bosun_crew;
     const int bosun_chance = rules.bosun_chance;
     const int captain_crew = rules.captain_crew;
-    const int captain_per_mille = rules.elite_captain_per_mille;
     const bool merge_enabled = rules.merge;
-    const int surface_share = rules.elite_captain_surface_share_pct;
-
-    // Whether a region lies below the surface: underworld, underdeep and dungeon
-    // levels all count as deep. The deep gets its own sub-ceiling of the captain
-    // budget; the surface keeps the whole ceiling when the deep is empty.
-    auto is_deep = [](const ARegion *r) -> bool {
-        return !(r->level && r->level->levelType == ARegionArray::LEVEL_SURFACE);
-    };
 
     // Once per turn: the sea-hex count (the captain ceiling scales with how much
     // water the world has, not with a drifting fleet count) and the standing
@@ -1148,22 +1240,12 @@ void Game::PromotePirateFleets(const PromotionRules& rules)
     int water_hexes = 0;
     int captains = 0;
     int deep_captains = 0;
-    for (const auto r : regions) {
-        if (TerrainDefs[r->type].similar_type == R_OCEAN
-            || TerrainDefs[r->type].similar_type == R_LAKE) water_hexes++;
-        bool deep = is_deep(r);
-        for (const auto o : r->objects)
-            for (const auto u : o->units)
-                if (u->faction->num == monfaction && u->items.GetNum(I_PIRATE_CAPTAIN) > 0) {
-                    captains++;
-                    if (deep) deep_captains++;
-                }
-    }
-    int captain_cap = std::max(1, water_hexes * captain_per_mille / 1000);
+    CountPirateCaptains(water_hexes, captains, deep_captains);
+    int captain_cap = rules.captain_ceiling(water_hexes);
     // Most of the ceiling is reserved for the surface: the deep may hold at most
     // the remainder, so deep fleets cannot spend the world's captain slots on
     // content players rarely reach.
-    int deep_max = captain_cap * (100 - surface_share) / 100;
+    int deep_max = rules.deep_ceiling(water_hexes);
 
     logger::write("PromotePirateFleets: " + std::to_string(water_hexes) + " water hexes, "
         + "captain ceiling " + std::to_string(captain_cap)
@@ -1207,13 +1289,13 @@ void Game::PromotePirateFleets(const PromotionRules& rules)
     // Surface regions are processed before deep ones: when a single captain slot
     // remains and fleets on both levels qualify, the surface takes it.
     std::vector<ARegion *> ordered;
-    for (const auto r : regions) if (!is_deep(r)) ordered.push_back(r);
-    for (const auto r : regions) if (is_deep(r)) ordered.push_back(r);
+    for (const auto r : regions) if (!pirate_region_is_deep(r)) ordered.push_back(r);
+    for (const auto r : regions) if (pirate_region_is_deep(r)) ordered.push_back(r);
 
     // Pass 1: bosun and captain, per fleet, in the same region->object order
     // recruitment and seizure use, so a turn's RNG sequence stays reproducible.
     for (const auto r : ordered) {
-        bool deep = is_deep(r);
+        bool deep = pirate_region_is_deep(r);
         for (const auto obj : r->objects) {
             if (!obj->IsFleet()) continue;
             Unit *crew = pirate_fleet_crew_unit(obj);
@@ -1283,7 +1365,7 @@ void Game::PromotePirateFleets(const PromotionRules& rules)
     if (merge_enabled) {
         for (const auto r : ordered) {
             if (captains >= captain_cap) break;
-            bool deep = is_deep(r);
+            bool deep = pirate_region_is_deep(r);
             if (deep && deep_captains >= deep_max) continue;
 
             // Pirates do not hold a captain's election under a player's guns:

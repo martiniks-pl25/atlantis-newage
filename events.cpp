@@ -1,5 +1,6 @@
 #include "logger.hpp"
 #include "events.h"
+#include "dungeon.h"
 #include "quests.h"
 #include "gamedata.h"
 #include "graphs.h"
@@ -715,29 +716,29 @@ void VillageFoundedFact::GetEvents(std::list<Event> &events) {
 
 static const std::vector<std::string> dungeon_spawn_templates = {
     "An entrance to {DUNGEON} has opened near {REGION}. Strange creatures stir within.",
-    "Travelers near {REGION} speak of {DUNGEON} -- dark corridors, foul sounds, and the stench of death.",
-    "The halls of {DUNGEON} have appeared near {REGION}. None who entered have returned to tell the tale.",
-    "Adventurers near {REGION} report the discovery of {DUNGEON}. Proceed with caution.",
+    "Travelers near {REGION} speak of a way into {DUNGEON} -- dark corridors, foul sounds, and the stench of death.",
+    "An entrance to {DUNGEON} has been found near {REGION}. None who entered have returned to tell the tale.",
+    "Adventurers near {REGION} report a way into {DUNGEON}. Proceed with caution.",
 };
 
 static const std::vector<std::string> dungeon_boss_killed_templates = {
-    "The ground shakes near {REGION} -- the master of {DUNGEON} has fallen.",
-    "Distant tremors near {REGION}: {DUNGEON} shudders as its guardian breathes its last.",
-    "Something powerful died beneath {REGION}. {DUNGEON} grows unstable.",
-    "{DUNGEON} near {REGION} trembles violently. Its guardian has been slain.",
+    "The master of {DUNGEON} in {REGION} has fallen. The entrance from the surface is sealed.",
+    "Distant tremors shake {REGION} as the guardian of {DUNGEON} falls. The entrance seals shut.",
+    "The guardian of {DUNGEON} is dead. The entrance in {REGION} is sealed.",
+    "The entrance to {DUNGEON} in {REGION} sealed when its guardian was slain.",
 };
 
 static const std::vector<std::string> dungeon_collapsing_templates = {
-    "{DUNGEON} near {REGION} has collapsed. Nothing remains.",
-    "Vast rumbling echoes near {REGION} as {DUNGEON} crumbles to dust.",
-    "The earth swallows {DUNGEON} near {REGION}. The entrance is gone.",
-    "With a final roar, {DUNGEON} near {REGION} caves in forever.",
+    "The last passages of {DUNGEON} in {REGION} have collapsed.",
+    "Vast rumbling echoes near {REGION} as what remained of {DUNGEON} crumbles to dust.",
+    "The earth swallows what remained of {DUNGEON} in {REGION}.",
+    "With a final roar, the last passages of {DUNGEON} near {REGION} cave in forever.",
 };
 
 static const std::vector<std::string> dungeon_decaying_templates = {
-    "{DUNGEON} near {REGION} has stood unchallenged for too long. The entrance seals itself.",
-    "The passage to {DUNGEON} near {REGION} collapses -- its time has passed.",
-    "{DUNGEON} near {REGION} begins to crumble. Those inside must flee before it is too late.",
+    "The entrance to {DUNGEON} near {REGION} has stood unchallenged for too long and seals itself.",
+    "The entrance to {DUNGEON} in {REGION} has sealed as its time ran out.",
+    "The entrance to {DUNGEON} in {REGION} has sealed. Those still inside must leave through the Exit.",
     "Age claims {DUNGEON} near {REGION}. The entrance crumbles shut.",
 };
 
@@ -783,13 +784,13 @@ void DungeonFact::GetEvents(std::list<Event> &events) {
 
     if (!templates) return;
     int idx = rng::get_random(templates->size());
-    std::string text = applyDungeonTemplate((*templates)[idx], dungeon_type_name, region_name);
+    std::string text = applyDungeonTemplate((*templates)[idx], dungeon::phrase_name(dungeon_name), region_name);
     events.push_back({
         .category = EVENT_DUNGEON,
         .score = score,
         .text = text,
         .subtype = subtype,
-        .highlight = { dungeon_type_name, region_name }
+        .highlight = { dungeon_name, region_name }
     });
 }
 

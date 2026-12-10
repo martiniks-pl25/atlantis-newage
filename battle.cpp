@@ -638,6 +638,16 @@ void Battle::GetSpoils(std::list<Location *>& losers, ItemList& spoils, int ass,
     }
 }
 
+/** @brief Builds the place published in the gazette, concealing treasure-map hideouts. */
+static EventLocation public_combat_location(ARegion *region, bool secret_dungeon)
+{
+    if (!secret_dungeon) return EventLocation::Create(region);
+    return {
+        .x = -1, .y = -1, .z = -1, .terrainType = R_DUNGEON,
+        .province = "the depths", .settlement = {}, .settlementType = -1, .landmarks = {}
+    };
+}
+
 void AddBattleFact(
     Events* events,
     ARegion* region,
@@ -645,17 +655,18 @@ void AddBattleFact(
     Unit* defender,
     Army* attackerArmy,
     Army* defenderArmy,
-    int outcome
+    int outcome,
+    bool secret_dungeon
 ) {
     if (!Globals->WORLD_EVENTS) return;
 
     auto fact = new BattleFact();
 
-    fact->location = EventLocation::Create(region);
+    fact->location = public_combat_location(region, secret_dungeon);
 
     if (region->level && region->level->levelType == ARegionArray::LEVEL_DUNGEON) {
         fact->in_dungeon = true;
-        fact->dungeon_type_name = region->name;
+        fact->dungeon_name = dungeon::phrase_name(fact->location.province);
     }
 
     fact->attacker.AssignUnit(attacker);
@@ -676,7 +687,7 @@ void AddBattleFact(
     int fortType = -1;
     std::string name;
 
-    for (auto &unit : units) {
+    for (auto *unit : units) {
         ObjectType& type = ObjectDefs[unit->object->type];
         if (type.flags & ObjectType::GROUP) {
             continue;
@@ -695,7 +706,7 @@ void AddBattleFact(
         name = unit->object->name;
     }
 
-    if (!name.empty()) {
+    if (!secret_dungeon && !name.empty()) {
         fact->fortification = name;
         fact->fortificationType = fortType;
     }
@@ -709,13 +720,15 @@ void AddAssassinationFact(
     ARegion* region,
     Unit* defender,
     Army* defenderArmy,
-    int outcome
+    int outcome,
+    bool secret_dungeon
 ) {
     if (!Globals->WORLD_EVENTS) return;
 
     auto fact = new AssassinationFact();
 
-    fact->location = EventLocation::Create(region);
+    fact->location = public_combat_location(region, secret_dungeon);
+    fact->in_dungeon = region->level && region->level->levelType == ARegionArray::LEVEL_DUNGEON;
 
     // fact->victim.AssignUnit(defender);
     // fact->victim.AssignArmy(defenderArmy);
@@ -727,7 +740,7 @@ void AddAssassinationFact(
 
 int Battle::Run(
     Events* events, ARegion *region, Unit *att, std::list<Location *>& atts,
-    Unit *tar, std::list<Location *>& defs, int ass
+    Unit *tar, std::list<Location *>& defs, int ass, bool secret_dungeon
 )
 {
     Army * armies[2];
@@ -795,10 +808,10 @@ int Battle::Run(
         }
 
         if (!ass) {
-            AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_LOST);
+            AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_LOST, secret_dungeon);
         }
         else {
-            AddAssassinationFact(events, region, tar, armies[1], BATTLE_WON);
+            AddAssassinationFact(events, region, tar, armies[1], BATTLE_WON, secret_dungeon);
         }
 
         AddLine("Total Casualties:");
@@ -854,10 +867,10 @@ int Battle::Run(
         }
 
         if (!ass) {
-            AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_WON);
+            AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_WON, secret_dungeon);
         }
         else {
-            AddAssassinationFact(events, region, tar, armies[1], BATTLE_LOST);
+            AddAssassinationFact(events, region, tar, armies[1], BATTLE_LOST, secret_dungeon);
         }
 
         AddLine("Total Casualties:");
@@ -897,10 +910,10 @@ int Battle::Run(
     }
 
     if (!ass) {
-        AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_DRAW);
+        AddBattleFact(events, region, att, tar, armies[0], armies[1], BATTLE_DRAW, secret_dungeon);
     }
     else {
-        AddAssassinationFact(events, region, tar, armies[1], BATTLE_DRAW);
+        AddAssassinationFact(events, region, tar, armies[1], BATTLE_DRAW, secret_dungeon);
     }
 
     AddLine("Total Casualties:");
@@ -1610,7 +1623,8 @@ int Game::RunBattle(ARegion * r,Unit * attacker,Unit * target,int ass,
     b->trigger = trigger;
     b->phase = current_battle_phase;
     b->pirate_promote_cooldown = ruleset_config().pirates.promotion.cooldown;
-    if (!(r->level && r->level->levelType == ARegionArray::LEVEL_DUNGEON)) {
+    const bool in_dungeon = r->level && r->level->levelType == ARegionArray::LEVEL_DUNGEON;
+    if (!in_dungeon) {
         b->crewMapChance = cachedCrewMapChance;
         b->tmapShare = cachedTmapShare;
     }
@@ -1634,7 +1648,8 @@ int Game::RunBattle(ARegion * r,Unit * attacker,Unit * target,int ass,
     // is grounds enough on its own: a mayor left without a garrison is not free to kill.
     bool civicTarget = !ass && guardfaction && target->faction->num == guardfaction;
 
-    result = b->Run(events, r, attacker, atts, target, defs,ass);
+    const bool secret_dungeon = Globals->WORLD_EVENTS && is_pirate_hideout_room(r);
+    result = b->Run(events, r, attacker, atts, target, defs, ass, secret_dungeon);
 
     // Track guard reputation (after battle completes)
     // Note: guardForRep captured before battle because guards may die during combat

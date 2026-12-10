@@ -17,13 +17,15 @@
 #include <sstream>
 #include <format>
 #include <span>
+#include <iomanip>
+#include <limits>
 
 // ---------------------------------------------------------------------------
 // Dungeon type table — add new themes here.
 // ---------------------------------------------------------------------------
 const std::vector<DungeonTypeDef> DungeonTypeDefs = {
     {   // DUNGEON_KOBOLD_WARRENS — easy, open burrow network; dominant early
-        "Kobold Warrens", "Dark Burrow",
+        "Kobold Warrens", "A dark burrow.",
         6, 10,
         { {I_KOBOLD,10,50}, {I_TROLL,3,10} }, "Kobolds",
         { {I_KOBOLD,30,80}, {I_TROLL,5,15}, {I_ETTIN,2,5} }, "Warden",
@@ -34,7 +36,7 @@ const std::vector<DungeonTypeDef> DungeonTypeDefs = {
         12       // max_lifetime_turns: collapses after 12 turns even if boss alive
     },
     {   // DUNGEON_SKELETON_RUINS — winding crypt corridors
-        "Skeleton Ruins", "Ancient Ruins",
+        "Skeleton Ruins", "Ancient ruins.",
         8, 12,
         { {I_SKELETON,10,50}, {I_UNDEAD,2,8} }, "Undead",
         { {I_SKELETON,80,200}, {I_UNDEAD,10,30}, {I_LICH,2,5} }, "Warden",
@@ -45,7 +47,7 @@ const std::vector<DungeonTypeDef> DungeonTypeDefs = {
         12       // max_lifetime_turns
     },
     {   // DUNGEON_DEMON_PIT — open pit network
-        "Demon Pit", "Burning Gate",
+        "Demon Pit", "A burning gate.",
         8, 12,
         { {I_IMP,10,50}, {I_DEMON,2,8} }, "Demons",
         { {I_IMP,50,150}, {I_DEMON,10,25}, {I_DEVIL,1,1} }, "Warden",
@@ -56,7 +58,7 @@ const std::vector<DungeonTypeDef> DungeonTypeDefs = {
         12       // max_lifetime_turns
     },
     {   // DUNGEON_DRAGON_LAIR — meandering lair with side tunnels
-        "Dragon Lair", "Dragon's Maw",
+        "Dragon Lair", "A dragon's maw.",
         10, 16,
         { {I_LIZARD,2,8}, {I_WYVERN,1,2} }, "Dragonkin",
         { {I_LIZARD,10,20}, {I_WYVERN,3,7}, {I_DRAGON,1,2} }, "Warden",
@@ -73,12 +75,12 @@ const std::vector<DungeonTypeDef> DungeonTypeDefs = {
         // rule), and every non-crew (non I_PIRATES) entry becomes one named unit
         // per head, placed FLAG_BEHIND the crew.
         .name                = "Sea Cave",
-        .entrance_name       = "Hidden Cove Entrance",
+        .flavor              = "A hidden pirate stronghold carved into the cliff face.",
         .rooms_min           = 6,
         .rooms_max           = 9,
-        .wander_mobs         = { {I_PIRATES,40,50}, {I_PIRATE_BOSUN,1,2} },
+        .wander_mobs         = { {I_PIRATES,75,150}, {I_PIRATE_BOSUN,1,2} },
         .wander_unit_name    = "Pirates",
-        .boss_mobs           = { {I_PIRATES,80,100} },
+        .boss_mobs           = { {I_PIRATES,150,240} },
         .boss_unit_name      = "Admiral",
         .boss_kill_item      = I_PIRATE_KING,
         .gen_style           = DungeonGenStyle::DFS_CORRIDOR,
@@ -87,10 +89,149 @@ const std::vector<DungeonTypeDef> DungeonTypeDefs = {
         .weight_late         = 0,    // never auto-spawns
         .dying_turns         = 8,    // grace to clear/leave the cove
         .max_lifetime_turns  = 12,   // victory-critical, give time to muster and assault
-        .entry_mobs          = { {I_PIRATES,20,30} },
+        .entry_mobs          = { {I_PIRATES,50,75} },
         .boss_escort         = { {I_PIRATE_KING,1,1}, {I_PIRATE_BOSUN,2,3}, {I_PIRATE_CAPTAIN,1,2} },
     },
 };
+
+/** @brief Returns the dungeon's stored name, falling back to its theme for legacy instances. */
+std::string_view dungeon::bare_name(const DungeonInstance &d)
+{
+    if (!d.name.empty()) return d.name;
+    return DungeonTypeDefs[static_cast<int>(d.type)].name;
+}
+
+/** @brief Formats a title or a bare name for use within a sentence. */
+std::string dungeon::phrase_name(std::string_view name)
+{
+    if (name.empty()) return {};
+    if (name.starts_with("The ") || name.starts_with("the ")) name.remove_prefix(4);
+    return "the " + std::string(name);
+}
+
+/** @brief Formats a dungeon for a heading or report, with the old theme as a fallback. */
+std::string dungeon::display_name(const DungeonInstance &d)
+{
+    if (!d.name.empty()) return "The " + d.name;
+    return std::string(bare_name(d));
+}
+
+/** @brief Sets the title, opening date and flavor text of a surface entrance. */
+static void apply_entrance_visuals(Object &entrance, const DungeonInstance &d)
+{
+    const auto &type = DungeonTypeDefs[static_cast<int>(d.type)];
+    const bool pirate = d.type == DungeonType::DUNGEON_PIRATE_HIDEOUT;
+    entrance.set_name(dungeon::display_name(d));
+    entrance.describe = type.flavor;
+    if (d.spawn_turn > 0) {
+        const int year = (d.spawn_turn - 1) / 12 + 1;
+        const int month = (d.spawn_turn - 1) % 12;
+        entrance.describe += std::format(" {} in {}, Year {}.", pirate ? "Discovered" : "Opened",
+                                        MonthNames[month], year);
+    }
+    if (pirate) {
+        entrance.describe += std::format(" The pirates will receive word and abandon the cove within {} turns.",
+                                         type.max_lifetime_turns);
+    } else {
+        entrance.describe += std::format(
+            " The entrance can endure up to {} turns and will seal sooner if its guardian is slain.",
+            type.max_lifetime_turns);
+    }
+}
+
+/** @brief Labels the inner exit using the destination province. */
+static void apply_exit_visuals(Object &exit, const ARegion &surface)
+{
+    exit.set_name("Exit to " + surface.name);
+    exit.describe = "Leads back to " + surface.name + ".";
+}
+
+/** @brief Finds the stored entrance or exit by region and object number. */
+static Object *find_dungeon_portal(ARegion *region, int number)
+{
+    if (!region || number < 0) return nullptr;
+    Object *object = region->GetObject(number);
+    return object && object->type == O_DUNGEON_ENTRANCE ? object : nullptr;
+}
+
+static int free_dungeon_portal_number(ARegion &region)
+{
+    for (int number = 1; number < FLEET_NUM_START; ++number) {
+        if (!region.GetObject(number)) return number;
+    }
+    return -1;
+}
+
+/** @brief Installs both ends of a newly generated dungeon's portal. */
+static void place_dungeon_portals(DungeonInstance &d, ARegion &surface, int entrance_num, ARegion *entry)
+{
+    auto place = [](ARegion &region, int number, int destination) {
+        auto *portal = new Object(&region);
+        portal->num = number;
+        portal->type = O_DUNGEON_ENTRANCE;
+        portal->incomplete = 0;
+        portal->inner = destination;
+        region.objects.push_back(portal);
+        return portal;
+    };
+
+    d.entrance_object_num = entrance_num;
+    apply_entrance_visuals(*place(surface, entrance_num, d.entry_region_num), d);
+    if (!entry) return;
+    d.exit_object_num = free_dungeon_portal_number(*entry);
+    if (d.exit_object_num >= 0)
+        apply_exit_visuals(*place(*entry, d.exit_object_num, surface.num), surface);
+}
+
+/** @brief Sends a private dungeon notice to factions observing the surface entrance. */
+static void notify_entrance_observers(ARegion &surface, const std::list<Faction *> &factions,
+                                      const std::string &message)
+{
+    for (auto *fac : factions) {
+        if (surface.Present(fac) || GetFarsight(surface.farsees, fac))
+            fac->event(message, "dungeon");
+    }
+}
+
+/** @brief Adds a public lifecycle fact for a dungeon visible in the gazette. */
+static void publish_dungeon_fact(Events &events, const DungeonInstance &d, DungeonEventType phase,
+                                 const ARegion *surface)
+{
+    if (d.type == DungeonType::DUNGEON_PIRATE_HIDEOUT) return;
+    auto *fact = new DungeonFact();
+    fact->event_type = phase;
+    fact->dungeon_name = dungeon::bare_name(d);
+    fact->region_name = surface ? surface->name : "unknown";
+    events.AddFact(fact);
+}
+
+/**
+ * @brief Assigns names to live dungeons from legacy saves before orders execute.
+ * @note Assigning in ID order makes collisions deterministic without rearranging the slots.
+ */
+void Game::ensure_dungeon_names()
+{
+    std::vector<DungeonInstance *> unnamed;
+    for (auto &d : activeDungeons) {
+        if (d.name.empty() && (d.state == DungeonSlotState::ACTIVE || d.state == DungeonSlotState::DYING))
+            unnamed.push_back(&d);
+    }
+    std::sort(unnamed.begin(), unnamed.end(), [](const auto *a, const auto *b) { return a->id < b->id; });
+    for (auto *d : unnamed) {
+        d->name = getDungeonName(d->type, d->id, usedDungeonNames);
+        usedDungeonNames.insert(d->name);
+        for (int room_num : d->room_nums) {
+            if (auto *room = regions.GetRegion(room_num)) room->set_name(dungeon::display_name(*d));
+        }
+        ARegion *surface = d->surface_region_num >= 0 ? regions.GetRegion(d->surface_region_num) : nullptr;
+        if (auto *entrance = find_dungeon_portal(surface, d->entrance_object_num))
+            apply_entrance_visuals(*entrance, *d);
+        if (surface && d->entry_region_num >= 0) {
+            if (auto *exit = find_dungeon_portal(regions.GetRegion(d->entry_region_num), d->exit_object_num))
+                apply_exit_visuals(*exit, *surface);
+        }
+    }
+}
 
 // True if `item` is a non-pirate dungeon boss_kill_item. Pirate hideouts
 // (I_PIRATE_KING) are excluded — Army::Lose() handles their loot separately.
@@ -320,7 +461,7 @@ void Game::generate_dungeon_cell(DungeonInstance &d)
     // ---------------------------------------------------------------------------
     for (auto *r : active) {
         r->type = R_DUNGEON;
-        r->set_name(td.name);
+        r->set_name(dungeon::display_name(d));
         // Self-heal: a cell recycled from a collapsed dungeon may have lost its
         // O_DUMMY (see ProcessDungeons collapse reset). Guarantee one so that
         // GetDummy() is never null when monsters/players move into these rooms.
@@ -433,6 +574,8 @@ void Game::try_spawn_dungeon()
 
     ARegion *surface_r = find_entrance_spot();
     if (!surface_r) return;
+    const int entrance_num = free_dungeon_portal_number(*surface_r);
+    if (entrance_num < 0) return;
 
     auto [cx, cy] = free_cells[rng::get_random((int)free_cells.size())];
 
@@ -465,85 +608,19 @@ void Game::try_spawn_dungeon()
     d.cell_x     = cx;
     d.cell_y     = cy;
     d.surface_region_num = surface_r->num;
+    d.name = getDungeonName(d.type, d.id, usedDungeonNames);
 
     generate_dungeon_cell(d);
     if (d.room_nums.empty()) return;  // generation failed (shouldn't happen)
 
-    // TODO: When restarting the server, increase building slot range to 1-199 and
-    //       start shipseq at 200 (game.cpp InitMinimal/NewGame: shipseq=200, and
-    //       change the BUILD order scan limit from 100 to 200 in monthorders.cpp).
-    //       Currently buildings occupy 1-99 and fleets start at 100 (shipseq).
-
-    // Place entrance on surface.
-    // Use the same slot-scan as the BUILD order so the entrance gets a number in
-    // the building range (1-99) rather than using buildingseq, which is inflated
-    // by fleet object numbers during Readin.
-    {
-        const auto &td = DungeonTypeDefs[(int)d.type];
-        int ent_num = 1;
-        for (; ent_num < FLEET_NUM_START; ent_num++)
-            if (!surface_r->GetObject(ent_num)) break;
-        if (ent_num >= FLEET_NUM_START) return;  // no free building slot — skip this spawn
-
-        Object *ent = new Object(surface_r);
-        ent->num       = ent_num;
-        ent->type      = O_DUNGEON_ENTRANCE;
-        ent->set_name(std::string(td.entrance_name) + " of " + surface_r->name);
-        ent->incomplete = 0;
-        ent->inner      = d.entry_region_num;
-        {
-            int sy = (TurnNumber() - 1) / 12 + 1;
-            int sm = (TurnNumber() - 1) % 12;
-            ent->describe = "Opened in " + MonthNames[sm] + ", Year "
-                + std::to_string(sy)
-                + ". Ancient and unstable - such rifts rarely endure more than"
-                " a dozen turns, and will seal sooner if the guardian within is slain.";
-        }
-        surface_r->objects.push_back(ent);
-        d.entrance_object_num = ent->num;
-    }
-
-    // Place exit in entry room (dungeon level has no fleets, but use same pattern).
-    {
-        ARegion *entry_r = regions.GetRegion(d.entry_region_num);
-        if (entry_r) {
-            int ex_num = 1;
-            for (; ex_num < FLEET_NUM_START; ex_num++)
-                if (!entry_r->GetObject(ex_num)) break;
-            if (ex_num < FLEET_NUM_START) {
-                Object *ex = new Object(entry_r);
-                ex->num       = ex_num;
-                ex->type      = O_DUNGEON_ENTRANCE;
-                ex->set_name("Exit");
-                ex->incomplete = 0;
-                ex->inner      = surface_r->num;
-                entry_r->objects.push_back(ex);
-                d.exit_object_num = ex->num;
-            }
-        }
-    }
-
+    place_dungeon_portals(d, *surface_r, entrance_num, regions.GetRegion(d.entry_region_num));
     populate_dungeon(d);
     activeDungeons.push_back(d);
+    usedDungeonNames.insert(d.name);
 
-    {
-        const auto &td_spawn = DungeonTypeDefs[(int)d.type];
-        std::string spawn_msg = std::string("A ") + td_spawn.entrance_name
-            + " has opened in " + surface_r->name
-            + ". Ancient darkness stirs -- venture within while you still can.";
-        for (auto *fac : factions) {
-            if (surface_r->Present(fac) || GetFarsight(surface_r->farsees, fac))
-                fac->event(spawn_msg, "dungeon", surface_r);
-        }
-    }
-
-    {
-        auto *f = new DungeonFact();
-        f->event_type       = DungeonEventType::SPAWN;
-        f->dungeon_type_name = DungeonTypeDefs[(int)d.type].name;
-        f->region_name      = surface_r->name;
-        this->events->AddFact(f);
-    }
+    notify_entrance_observers(*surface_r, factions, "The entrance to " + dungeon::phrase_name(d.name)
+                              + " has opened in " + surface_r->name + ".");
+    publish_dungeon_fact(*events, d, DungeonEventType::SPAWN, surface_r);
     logger::write("Dungeon #" + std::to_string(d.id) + " spawned: " +
                   DungeonTypeDefs[(int)d.type].name + " at region " +
                   std::to_string(surface_r->num) + ", " +
@@ -558,6 +635,15 @@ int Game::find_dungeon_instance_for_region(int region_num)
             return (int)i;
     }
     return -1;
+}
+
+/** @brief Identifies treasure-map rooms whose location is withheld from public reports. */
+bool Game::is_pirate_hideout_room(const ARegion *region)
+{
+    if (!region || !region->level || region->level->levelType != ARegionArray::LEVEL_DUNGEON)
+        return false;
+    const int index = find_dungeon_instance_for_region(region->num);
+    return index >= 0 && activeDungeons[index].type == DungeonType::DUNGEON_PIRATE_HIDEOUT;
 }
 
 // ---------------------------------------------------------------------------
@@ -625,155 +711,57 @@ void Game::ProcessDungeons()
     for (auto &d : activeDungeons) {
         if (d.state != DungeonSlotState::ACTIVE) continue;
 
-        // Lazy-init spawn_turn for dungeons loaded from old save files.
-        if (d.spawn_turn == -1) d.spawn_turn = TurnNumber();
+        ARegion *surface = d.surface_region_num >= 0 ? regions.GetRegion(d.surface_region_num) : nullptr;
+        Object *entrance = find_dungeon_portal(surface, d.entrance_object_num);
+        const bool legacy_spawn_turn = d.spawn_turn == -1;
+        if (legacy_spawn_turn) d.spawn_turn = TurnNumber();
+        if (entrance && (legacy_spawn_turn || entrance->describe.empty()))
+            apply_entrance_visuals(*entrance, d);
 
-        // Backfill describe for entrances created before this feature was added.
-        if (d.entrance_object_num >= 0) {
-            ARegion *sr_bf = regions.GetRegion(d.surface_region_num);
-            if (sr_bf) {
-                for (auto *obj : sr_bf->objects) {
-                    if (obj->num == d.entrance_object_num && obj->describe.empty()) {
-                        int t  = d.spawn_turn;
-                        int by = (t - 1) / 12 + 1;
-                        int bm = (t - 1) % 12;
-                        obj->describe = "Opened in " + MonthNames[bm] + ", Year "
-                            + std::to_string(by)
-                            + ". Ancient and unstable - such rifts rarely endure more than"
-                            " a dozen turns, and will seal sooner if the guardian within is slain.";
-                        break;
-                    }
-                }
-            }
-        }
-
-        // Max lifetime: start DYING even if boss is still alive.
-        const auto &td_life = DungeonTypeDefs[(int)d.type];
-        if (TurnNumber() - d.spawn_turn >= td_life.max_lifetime_turns) {
-            d.state      = DungeonSlotState::DYING;
-            d.phase_turn = TurnNumber();
-
-            if (d.entrance_object_num >= 0) {
-                ARegion *sr = regions.GetRegion(d.surface_region_num);
-                if (sr) {
-                    for (auto it = sr->objects.begin(); it != sr->objects.end(); ++it) {
-                        if ((*it)->num == d.entrance_object_num) {
-                            Object *ent = *it;
-                            std::vector<Unit*> snap(ent->units.begin(), ent->units.end());
-                            int evicted = 0;
-                            for (auto *u : snap) {
-                                if (u->faction->num == monfaction) continue;
-                                u->MoveUnit(sr->GetDummy());
-                                u->event("Is expelled from a collapsing dungeon entrance.", "dungeon");
-                                evicted++;
-                            }
-                            if (evicted)
-                                logger::write("Dungeon #" + std::to_string(d.id) +
-                                              " lifetime expired: evicted " + std::to_string(evicted) +
-                                              " player unit(s) from entrance.");
-                            delete ent;
-                            sr->objects.erase(it);
-                            break;
-                        }
-                    }
-                }
-                d.entrance_object_num = -1;
-            }
-
-            {
-                ARegion *sr = regions.GetRegion(d.surface_region_num);
-                auto *f = new DungeonFact();
-                f->event_type        = DungeonEventType::DECAYING;
-                f->dungeon_type_name = td_life.name;
-                f->region_name       = sr ? sr->name : "unknown";
-                this->events->AddFact(f);
-
-                // Notify surface observers, exactly as the boss-death branch
-                // does. Without this an expired entrance simply vanishes from
-                // the region listing with no explanation, and players inside
-                // cannot tell why their way out sealed itself.
-                if (sr) {
-                    std::string msg = std::string("The entrance to the ")
-                        + td_life.name
-                        + " in " + sr->name
-                        + " has decayed and sealed shut.";
-                    for (auto *fac : factions) {
-                        if (sr->Present(fac) || GetFarsight(sr->farsees, fac))
-                            fac->event(msg, "dungeon", sr);
-                    }
-                }
-            }
-            logger::write("Dungeon #" + std::to_string(d.id) + " lifetime expired — DYING.");
-            continue;
-        }
-
-        int kill_item = DungeonTypeDefs[(int)d.type].boss_kill_item;
-        bool boss_alive = false;
-        for (int rnum : d.room_nums) {
-            ARegion *r = regions.GetRegion(rnum);
-            if (!r) continue;
-            for (auto *obj : r->objects) {
-                for (auto *u : obj->units) {
-                    if (u->items.GetNum(kill_item) > 0) { boss_alive = true; break; }
-                }
+        // A dungeon can expire with its boss still alive.
+        const auto &type = DungeonTypeDefs[static_cast<int>(d.type)];
+        const bool expired = TurnNumber() - d.spawn_turn >= type.max_lifetime_turns;
+        if (!expired) {
+            bool boss_alive = false;
+            for (int room_num : d.room_nums) {
+                ARegion *room = regions.GetRegion(room_num);
+                if (!room) continue;
+                boss_alive = std::any_of(room->objects.begin(), room->objects.end(), [&](const Object *object) {
+                    return std::any_of(object->units.begin(), object->units.end(), [&](Unit *unit) {
+                        return unit->items.GetNum(type.boss_kill_item) > 0;
+                    });
+                });
                 if (boss_alive) break;
             }
-            if (boss_alive) break;
+            if (boss_alive) continue;
         }
 
-        if (!boss_alive) {
-            d.state      = DungeonSlotState::DYING;
-            d.phase_turn = TurnNumber();
-
-            // Remove surface entrance so no one new can enter.
-            if (d.entrance_object_num >= 0) {
-                ARegion *sr = regions.GetRegion(d.surface_region_num);
-                if (sr) {
-                    for (auto it = sr->objects.begin(); it != sr->objects.end(); ++it) {
-                        if ((*it)->num == d.entrance_object_num) {
-                            Object *ent = *it;
-                            std::vector<Unit*> snap(ent->units.begin(), ent->units.end());
-                            int evicted = 0;
-                            for (auto *u : snap) {
-                                if (u->faction->num == monfaction) continue;
-                                u->MoveUnit(sr->GetDummy());
-                                u->event("Is expelled from a collapsing dungeon entrance.", "dungeon");
-                                evicted++;
-                            }
-                            if (evicted)
-                                logger::write("Dungeon #" + std::to_string(d.id) +
-                                              " boss killed: evicted " + std::to_string(evicted) +
-                                              " player unit(s) from entrance.");
-                            delete ent;
-                            sr->objects.erase(it);
-                            break;
-                        }
-                    }
-                }
-                d.entrance_object_num = -1;
+        d.state = DungeonSlotState::DYING;
+        d.phase_turn = TurnNumber();
+        const std::string name = dungeon::phrase_name(dungeon::bare_name(d));
+        if (entrance) {
+            std::vector<Unit *> occupants(entrance->units.begin(), entrance->units.end());
+            for (auto *unit : occupants) {
+                if (unit->faction->num == monfaction) continue;
+                unit->MoveUnit(surface->GetDummy());
+                unit->event("Is expelled from the entrance to " + name + " as it seals.", "dungeon");
             }
-
-            {
-                ARegion *sr = regions.GetRegion(d.surface_region_num);
-                auto *f = new DungeonFact();
-                f->event_type        = DungeonEventType::BOSS_KILLED;
-                f->dungeon_type_name = DungeonTypeDefs[(int)d.type].name;
-                f->region_name       = sr ? sr->name : "unknown";
-                this->events->AddFact(f);
-
-                // Notify surface observers that the entrance has collapsed.
-                if (sr) {
-                    std::string msg = std::string("The entrance to the ")
-                        + DungeonTypeDefs[(int)d.type].name
-                        + " in " + sr->name + " has collapsed.";
-                    for (auto *fac : factions) {
-                        if (sr->Present(fac) || GetFarsight(sr->farsees, fac))
-                            fac->event(msg, "dungeon", sr);
-                    }
-                }
-            }
-            logger::write("Dungeon #" + std::to_string(d.id) + " boss defeated — DYING.");
+            auto where = std::find(surface->objects.begin(), surface->objects.end(), entrance);
+            delete entrance;
+            surface->objects.erase(where);
         }
+        d.entrance_object_num = -1;
+
+        publish_dungeon_fact(*events, d, expired ? DungeonEventType::DECAYING : DungeonEventType::BOSS_KILLED,
+                              surface);
+        if (surface) {
+            std::string message = expired
+                ? "The entrance to " + name + " in " + surface->name + " has sealed with age."
+                : "The guardian of " + name + " has fallen. The entrance from " + surface->name + " is sealed.";
+            notify_entrance_observers(*surface, factions, message);
+        }
+        logger::write("Dungeon #" + std::to_string(d.id) + (expired ? " lifetime expired" : " boss defeated")
+                      + " - DYING.");
     }
 
     // --- DYING → COLLAPSING ---
@@ -809,14 +797,15 @@ void Game::ProcessDungeons()
             }
         }
 
-        // Warn player factions still inside the collapsing dungeon.
-        if (dying_for_at_least_one_turn && !timer_expired) {
+        // Warn player factions as soon as the surface entrance closes.
+        if (!timer_expired) {
             int turns_left = dying_turns - (TurnNumber() - d.phase_turn);
-            const std::string &dname = DungeonTypeDefs[(int)d.type].name;
-            std::string msg = "The " + dname + " is collapsing! "
-                + std::to_string(turns_left) + " turn"
-                + (turns_left != 1 ? "s" : "")
-                + " remaining -- find the Exit to escape.";
+            const std::string name = dungeon::phrase_name(dungeon::bare_name(d));
+            std::string msg = dying_for_at_least_one_turn
+                ? "The Exit from " + name + " is still open."
+                : "The entrance to " + name + " has sealed. The Exit is still open.";
+            msg += " Your units have " + std::to_string(turns_left)
+                + (turns_left == 1 ? " turn" : " turns") + " to leave.";
             std::unordered_set<int> notified;
             for (int rnum : d.room_nums) {
                 ARegion *r = regions.GetRegion(rnum);
@@ -824,10 +813,8 @@ void Game::ProcessDungeons()
                 for (auto *obj : r->objects) {
                     for (auto *u : obj->units) {
                         Faction *fac = u->faction;
-                        if (!fac->is_npc && !notified.count(fac->num)) {
-                            notified.insert(fac->num);
-                            fac->event(msg, "dungeon", r);
-                        }
+                        if (!fac->is_npc && notified.insert(fac->num).second)
+                            fac->event(msg, "dungeon");
                     }
                 }
             }
@@ -836,11 +823,7 @@ void Game::ProcessDungeons()
         if (timer_expired || (dying_for_at_least_one_turn && !has_players)) {
             d.state = DungeonSlotState::COLLAPSING;
             ARegion *sr = regions.GetRegion(d.surface_region_num);
-            auto *f = new DungeonFact();
-            f->event_type        = DungeonEventType::COLLAPSING;
-            f->dungeon_type_name = DungeonTypeDefs[(int)d.type].name;
-            f->region_name       = sr ? sr->name : "unknown";
-            this->events->AddFact(f);
+            publish_dungeon_fact(*events, d, DungeonEventType::COLLAPSING, sr);
 
             // Erase any LOCAL_LAIR_CLEAR quests that targeted this dungeon's boss.
             // building == -(dungeon_type+1) identifies dungeon quests.
@@ -873,7 +856,8 @@ void Game::ProcessDungeons()
                     for (auto *u : snap) {
                         if (u->faction->num == monfaction) continue;
                         u->MoveUnit(surface_r->GetDummy());
-                        u->event("Is expelled from a collapsing dungeon.", "dungeon");
+                        u->event("Is expelled as the last passages of "
+                                 + dungeon::phrase_name(dungeon::bare_name(d)) + " collapse.", "dungeon");
                     }
                 }
             }
@@ -919,12 +903,14 @@ void Game::ProcessDungeons()
 // Serialization
 // ---------------------------------------------------------------------------
 
+/** @brief Writes live dungeon records followed by the world's naming history. */
 void Game::write_dungeons(std::ostream &f)
 {
     f << "DUNGEONS\n" << activeDungeons.size() << "\n";
     for (const auto &d : activeDungeons) {
         f << "BEGIN_DUNGEON\n";
         f << "id "               << d.id                    << "\n";
+        if (!d.name.empty()) f << "name " << d.name << "\n";
         f << "type "             << (int)d.type             << "\n";
         f << "state "            << (int)d.state            << "\n";
         f << "phase_turn "       << d.phase_turn            << "\n";
@@ -941,28 +927,55 @@ void Game::write_dungeons(std::ostream &f)
         f << "END_DUNGEON\n";
     }
     f << "END_DUNGEONS\n";
+    f << "DUNGEON_NAMING " << nextDungeonId << " " << usedDungeonNames.size() << "\n";
+    for (const auto &name : usedDungeonNames) f << std::quoted(name) << "\n";
 }
 
-void Game::read_dungeons(std::istream &f)
+/**
+ * @brief Loads the live records and the persistent name and ID history.
+ * @param f Stream at the end of the quests section.
+ * @param require_naming True for saves stamped with the naming format version.
+ * @return False if a present section is malformed or a required section is missing.
+ */
+bool Game::read_dungeons(std::istream &f, bool require_naming)
 {
     activeDungeons.clear();
+    usedDungeonNames.clear();
     nextDungeonId = 1;
 
     std::string kw;
-    if (!(f >> kw) || kw != "DUNGEONS") return;  // tolerant: old save file without section
+    if (!(f >> kw)) return !require_naming && f.eof() && !f.bad();
+    if (kw != "DUNGEONS") return false;
 
     int count;
-    f >> count;
+    if (!(f >> count) || count < 0) return false;
 
     for (int i = 0; i < count; i++) {
-        if (!(f >> kw) || kw != "BEGIN_DUNGEON") break;
+        if (!(f >> kw) || kw != "BEGIN_DUNGEON") return false;
 
         DungeonInstance d;
         std::string tag;
         while (f >> tag && tag != "END_DUNGEON") {
             if      (tag == "id")             f >> d.id;
-            else if (tag == "type")           { int t; f >> t; d.type  = (DungeonType)t; }
-            else if (tag == "state")          { int s; f >> s; d.state = (DungeonSlotState)s; }
+            else if (tag == "name") {
+                std::string line;
+                std::getline(f, line);
+                const auto begin = line.find_first_not_of(" \t\r");
+                if (begin != std::string::npos)
+                    d.name = line.substr(begin, line.find_last_not_of(" \t\r") - begin + 1);
+            }
+            else if (tag == "type") {
+                int type;
+                if (!(f >> type) || type < 0 || static_cast<std::size_t>(type) >= DungeonTypeDefs.size())
+                    return false;
+                d.type = static_cast<DungeonType>(type);
+            }
+            else if (tag == "state") {
+                int state;
+                if (!(f >> state) || state < 0 || state > static_cast<int>(DungeonSlotState::COLLAPSING))
+                    return false;
+                d.state = static_cast<DungeonSlotState>(state);
+            }
             else if (tag == "phase_turn")     f >> d.phase_turn;
             else if (tag == "spawn_turn")     f >> d.spawn_turn;
             else if (tag == "cell")           f >> d.cell_x >> d.cell_y;
@@ -972,17 +985,40 @@ void Game::read_dungeons(std::istream &f)
             else if (tag == "exit_object")    f >> d.exit_object_num;
             else if (tag == "boss_region")    f >> d.boss_region_num;
             else if (tag == "rooms") {
-                int sz; f >> sz;
-                d.room_nums.resize(sz);
-                for (int j = 0; j < sz; j++) f >> d.room_nums[j];
+                int size;
+                if (!(f >> size) || size < 0) return false;
+                for (int j = 0; j < size; ++j) {
+                    int room;
+                    if (!(f >> room)) return false;
+                    d.room_nums.push_back(room);
+                }
             }
+            else return false;
         }
 
+        if (!f || tag != "END_DUNGEON" || d.id < 1 || d.id == std::numeric_limits<int>::max()) return false;
+        if (!d.name.empty() && !usedDungeonNames.insert(d.name).second) return false;
         if (d.id >= nextDungeonId) nextDungeonId = d.id + 1;
         activeDungeons.push_back(std::move(d));
     }
 
-    f >> kw;  // consume "END_DUNGEONS"
+    if (!(f >> kw) || kw != "END_DUNGEONS") return false;
+    if (!(f >> kw)) return !require_naming && f.eof() && !f.bad();
+    int saved_next_id;
+    int name_count;
+    if (kw != "DUNGEON_NAMING" || !(f >> saved_next_id >> name_count) || saved_next_id < 1 || name_count < 0)
+        return false;
+
+    std::set<std::string> history;
+    for (int i = 0; i < name_count; ++i) {
+        std::string name;
+        f >> std::ws;
+        if (f.peek() != '"' || !(f >> std::quoted(name)) || name.empty() || !history.insert(std::move(name)).second)
+            return false;
+    }
+    usedDungeonNames.merge(history);
+    nextDungeonId = std::max(nextDungeonId, saved_next_id);
+    return true;
 }
 
 // ---------------------------------------------------------------------------
@@ -1186,6 +1222,8 @@ bool Game::spawn_pirate_hideout(ARegion *origin, Unit *u)
 
     ARegion *surface_r = find_pirate_hideout_spot(origin);
     if (!surface_r) return false;
+    const int entrance_num = free_dungeon_portal_number(*surface_r);
+    if (entrance_num < 0) return false;
 
     // Find a free dungeon cell.
     int grid_x = da->x / dungeon::CELL_SIZE;
@@ -1213,65 +1251,22 @@ bool Game::spawn_pirate_hideout(ARegion *origin, Unit *u)
     d.cell_x    = cx;
     d.cell_y    = cy;
     d.surface_region_num = surface_r->num;
+    d.name = getDungeonName(d.type, d.id, usedDungeonNames);
 
     generate_dungeon_cell(d);
     if (d.room_nums.empty()) return false;
 
-    // Place entrance on surface (private — only discovering faction notified).
-    {
-        int ent_num = 1;
-        for (; ent_num < FLEET_NUM_START; ent_num++)
-            if (!surface_r->GetObject(ent_num)) break;
-        if (ent_num >= FLEET_NUM_START) return false;
-
-        Object *ent = new Object(surface_r);
-        ent->num       = ent_num;
-        ent->type      = O_DUNGEON_ENTRANCE;
-        ent->set_name("Hidden Cove Entrance of " + surface_r->name);
-        ent->incomplete = 0;
-        ent->inner      = d.entry_region_num;
-        {
-            int sy = (TurnNumber() - 1) / 12 + 1;
-            int sm = (TurnNumber() - 1) % 12;
-            ent->describe = "Discovered in " + MonthNames[sm] + ", Year "
-                + std::to_string(sy)
-                + ". A hidden pirate stronghold carved into the cliff face."
-                + std::format(" The pirates will receive word and abandon the cove within {} turns.",
-                               DungeonTypeDefs[(int)DungeonType::DUNGEON_PIRATE_HIDEOUT].max_lifetime_turns);
-        }
-        surface_r->objects.push_back(ent);
-        d.entrance_object_num = ent->num;
-    }
-
-    // Place exit in entry room.
-    {
-        ARegion *entry_r = regions.GetRegion(d.entry_region_num);
-        if (entry_r) {
-            int ex_num = 1;
-            for (; ex_num < FLEET_NUM_START; ex_num++)
-                if (!entry_r->GetObject(ex_num)) break;
-            if (ex_num < FLEET_NUM_START) {
-                Object *ex = new Object(entry_r);
-                ex->num       = ex_num;
-                ex->type      = O_DUNGEON_ENTRANCE;
-                ex->set_name("Exit");
-                ex->incomplete = 0;
-                ex->inner      = surface_r->num;
-                entry_r->objects.push_back(ex);
-                d.exit_object_num = ex_num;
-            }
-        }
-    }
-
+    place_dungeon_portals(d, *surface_r, entrance_num, regions.GetRegion(d.entry_region_num));
     // Generate boss name and populate.
     std::string king_name = "Dread Admiral " + getPirateName();
     populate_pirate_hideout_impl(this, d, king_name);
 
     activeDungeons.push_back(d);
+    usedDungeonNames.insert(d.name);
 
     // Notify only the discovering unit (not gazette — competitive advantage).
     u->event("Deciphering the salt-stained charts, " + u->name +
-        " locates a hidden pirate stronghold near " + surface_r->short_print() +
+        " locates " + dungeon::phrase_name(d.name) + ", a hidden pirate stronghold at " + surface_r->short_print() +
         ". The entrance is concealed in the cliff face, and " + king_name +
         " commands within. The pirates will receive word and evacuate soon.",
         "explore");

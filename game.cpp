@@ -554,8 +554,11 @@ int Game::OpenGame()
         }
     }
 
-    // read dungeon instances (tolerant: missing section = no active dungeons)
-    read_dungeons(f);
+    // Older saves can end before the dungeon sections.
+    if (!read_dungeons(f, eVersion >= MAKE_ATL_VER(5, 2, 12))) {
+        logger::write("Invalid or incomplete dungeon data in game.in.");
+        return 0;
+    }
 
     // Migrate: repair regions missing their O_DUMMY object. An earlier bug left
     // recycled collapsed-dungeon cells without a dummy (the collapse reset cleared
@@ -1129,6 +1132,7 @@ int Game::RunGame()
     }
     gameStatus = GAME_STATUS_RUNNING;
 
+    ensure_dungeon_names();
     logger::write("Reading the Orders File...");
     ReadOrders();
 
@@ -1245,10 +1249,12 @@ json Game::BuildRegaliaJson() {
 
 json Game::BuildDungeonsJson() {
     // Every dungeon still alive at the end of the turn, ordered "open" (ACTIVE)
-    // before "closing" (DYING), then by type, then by region. COLLAPSING and FREE
+    // before "closing" (DYING), then by type, region and name. COLLAPSING and FREE
     // slots are omitted, and pirate hideouts are left out: they are private
     // treasure-map finds and the gazette never announces them.
     struct Entry {
+        int id;
+        std::string name;
         std::string type;
         std::string region;
         bool open;
@@ -1261,18 +1267,22 @@ json Game::BuildDungeonsJson() {
             continue;
         ARegion *r = regions.GetRegion(d.surface_region_num);
         if (!r) continue;
-        entries.push_back({ DungeonTypeDefs[(int)d.type].name, r->name,
+        entries.push_back({ d.id, dungeon::display_name(d), DungeonTypeDefs[(int)d.type].name, r->name,
                             d.state == DungeonSlotState::ACTIVE });
     }
     std::sort(entries.begin(), entries.end(),
         [](const Entry &a, const Entry &b) {
             if (a.open != b.open) return a.open;          // open before closing
             if (a.type != b.type) return a.type < b.type;
-            return a.region < b.region;
+            if (a.region != b.region) return a.region < b.region;
+            if (a.name != b.name) return a.name < b.name;
+            return a.id < b.id;
         });
     json arr = json::array();
     for (const auto &e : entries)
-        arr.push_back({ { "type",   e.type },
+        arr.push_back({ { "id",     e.id },
+                        { "name",   e.name },
+                        { "type",   e.type },
                         { "region", e.region },
                         { "state",  e.open ? "open" : "closing" } });
     return arr;
@@ -1308,6 +1318,7 @@ json Game::BuildPiratesJson() {
             for (const auto u : obj->units) {
                 if (u->faction->num != monfaction) continue;
                 if (u->items.GetNum(I_PIRATE_CAPTAIN) == 0) continue;
+                if (is_pirate_hideout_room(reg)) continue;
                 Entry e;
                 e.captain     = u->name | filter::strip_number;
                 e.captain_num = u->num;
@@ -1328,8 +1339,8 @@ json Game::BuildPiratesJson() {
         bool pirate_hunt = (q->type == Quest::HUNT_PIRATE) ||
                            (q->subtype == Quest::GLOBAL_BOSS_HUNT);
         if (!pirate_hunt) continue;
-        Location *l = regions.FindUnit(q->target);
-        if (!l) continue;
+        std::unique_ptr<Location> l(regions.FindUnit(q->target));
+        if (!l || is_pirate_hideout_room(l->region)) continue;
         Entry &e = by_captain[l->unit->num];
         if (e.captain.empty()) {
             e.captain     = l->unit->name | filter::strip_number;
@@ -1341,7 +1352,6 @@ json Game::BuildPiratesJson() {
             e.near        = nearest_settlement_title(l->region);
         }
         e.bounty = true;
-        delete l;
     }
 
     std::vector<Entry> entries;
@@ -1550,6 +1560,7 @@ void Game::WriteWorldEvents() {
             for (const auto u : obj->units) {
                 if (u->faction->num != monfaction) continue;
                 if (u->items.GetNum(I_PIRATE_CAPTAIN) == 0) continue;
+                if (is_pirate_hideout_room(reg)) continue;
                 auto *ps = new PirateSightingFact();
                 ps->ship_name    = obj->name;
                 ps->captain_name = u->name;
@@ -1683,8 +1694,8 @@ void Game::WriteWorldEvents() {
                     }
                 }
             } else if (q->type == Quest::HUNT_PIRATE) {
-                Location *l = regions.FindUnit(q->target);
-                if (l) {
+                std::unique_ptr<Location> l(regions.FindUnit(q->target));
+                if (l && !is_pirate_hideout_room(l->region)) {
                     text = "Quest: ";
                     text += l->unit->name;
                     text += " commands the pirate galley '";
@@ -1699,12 +1710,11 @@ void Game::WriteWorldEvents() {
                         text += near_title;
                     }
                     text += ". Bring proof of their destruction and claim the bounty!";
-                    delete l;
                 }
             } else if (q->subtype == Quest::GLOBAL_BOSS_HUNT) {
                 item["type"] = "pirate_hunt";
-                Location *l = regions.FindUnit(q->target);
-                if (l) {
+                std::unique_ptr<Location> l(regions.FindUnit(q->target));
+                if (l && !is_pirate_hideout_room(l->region)) {
                     text = "Quest: ";
                     text += l->unit->name;
                     text += " commands the pirate galley '";
@@ -1719,7 +1729,6 @@ void Game::WriteWorldEvents() {
                         text += near_title;
                     }
                     text += ". Bring proof of their destruction and claim the bounty!";
-                    delete l;
                 }
             }
             if (!text.empty()) {

@@ -1180,6 +1180,7 @@ void ARegion::build_json_report(json& j, Faction *fac, int month, ARegionList& r
         if (const DungeonInstance *d = dungeons->room(num)) {
             j["dungeon"] = {
                 { "id", d->id },
+                { "name", dungeon::display_name(*d) },
                 { "type", DungeonTypeDefs[(int)d->type].name },
                 { "state", d->state == DungeonSlotState::ACTIVE ? "open" : "closing" }
             };
