@@ -1562,6 +1562,7 @@ void Game::WriteWorldEvents() {
                 if (u->items.GetNum(I_PIRATE_CAPTAIN) == 0) continue;
                 if (is_pirate_hideout_room(reg)) continue;
                 auto *ps = new PirateSightingFact();
+                ps->vessel_label = obj->PirateVesselLabel();
                 ps->ship_name    = obj->name;
                 ps->captain_name = u->name;
                 ps->terrain_name = TerrainDefs[TerrainDefs[reg->type].similar_type].name;
@@ -1693,31 +1694,15 @@ void Game::WriteWorldEvents() {
                         text += "!";
                     }
                 }
-            } else if (q->type == Quest::HUNT_PIRATE) {
-                std::unique_ptr<Location> l(regions.FindUnit(q->target));
-                if (l && !is_pirate_hideout_room(l->region)) {
-                    text = "Quest: ";
-                    text += l->unit->name;
-                    text += " commands the pirate galley '";
-                    text += l->obj->name;
-                    text += "', last sighted in the ";
-                    text += TerrainDefs[TerrainDefs[l->region->type].similar_type].name;
-                    text += " of ";
-                    text += l->region->name;
-                    std::string near_title = nearest_settlement_title(l->region);
-                    if (!near_title.empty()) {
-                        text += ", near the ";
-                        text += near_title;
-                    }
-                    text += ". Bring proof of their destruction and claim the bounty!";
-                }
-            } else if (q->subtype == Quest::GLOBAL_BOSS_HUNT) {
+            } else if (q->type == Quest::HUNT_PIRATE || q->subtype == Quest::GLOBAL_BOSS_HUNT) {
                 item["type"] = "pirate_hunt";
                 std::unique_ptr<Location> l(regions.FindUnit(q->target));
                 if (l && !is_pirate_hideout_room(l->region)) {
                     text = "Quest: ";
                     text += l->unit->name;
-                    text += " commands the pirate galley '";
+                    text += " commands the ";
+                    text += l->obj->PirateVesselLabel();
+                    text += " '";
                     text += l->obj->name;
                     text += "', last sighted in the ";
                     text += TerrainDefs[TerrainDefs[l->region->type].similar_type].name;

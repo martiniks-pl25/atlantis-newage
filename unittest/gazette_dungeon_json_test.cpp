@@ -9,11 +9,16 @@
 #include "quests.h"
 #include "testhelper.hpp"
 
+#include <algorithm>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <list>
+#include <set>
 #include <sstream>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace ut = boost::ut;
 using namespace std;
@@ -226,6 +231,84 @@ ut::suite<"GazetteDungeonJson"> gazette_dungeon_json_suite = [] {
             expect(out.find("Saltglass Cove") == string::npos);
             if (phase == DungeonEventType::COLLAPSING) expect(helper.dungeon_count() == 1_ul);
             else expect(helper.get_dungeon(0).state == DungeonSlotState::DYING);
+        }
+    };
+
+    "pirate sightings and bounties call only a single galley a galley"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto &game = helper.game_object();
+        game.year = 778;
+        game.month = 0;
+        auto *ocean = helper.get_region(1, 1, 0);
+        ocean->type = R_OCEAN;
+        auto *player = helper.create_faction("Bounty Hunters");
+        helper.create_unit(player, helper.get_region(0, 0, 0));
+
+        struct Scenario {
+            std::initializer_list<int> ships;
+            const char *name;
+            const char *label;
+        };
+        const Scenario scenarios[] = {
+            {{I_GALLEY}, "Lone Galley", "pirate galley"},
+            {{I_COG, I_COG}, "Twin Cogs", "pirate fleet"},
+            {{I_GALLEY, I_COG}, "Mixed Fleet", "pirate fleet"},
+            {{I_GALLEY, I_GALLEY}, "Twin Galleys", "pirate fleet"},
+        };
+        std::vector<std::pair<std::string, std::string>> expected;
+        int quest_num = 1;
+        for (const auto &scenario : scenarios) {
+            auto *fleet = helper.create_empty_fleet_multi(ocean, scenario.ships, scenario.name);
+            auto *captain = helper.create_npc_pirate_captain(ocean, fleet);
+            auto quest = make_shared<Quest>();
+            quest->num = quest_num++;
+            quest->scope = Quest::SCOPE_GLOBAL;
+            quest->subtype = Quest::GLOBAL_BOSS_HUNT;
+            if (quest->num == 2) quest->type = Quest::HUNT_PIRATE;
+            quest->target = captain->num;
+            quest->created_turn = 1;
+            quests.push_back(quest);
+            expected.emplace_back(scenario.label, fleet->name);
+        }
+
+        helper.setup_reports();
+        json report;
+        player->build_json_report(report, &game, nullptr);
+
+        const auto prefix = "times." + to_string(helper.turn_number()) + ".";
+        const auto issue_files = [&] {
+            std::set<filesystem::path> paths;
+            for (const auto &entry : filesystem::directory_iterator(".")) {
+                if (entry.path().filename().string().starts_with(prefix)) paths.insert(entry.path());
+            }
+            return paths;
+        };
+        const auto previous_files = issue_files();
+        game.WriteWorldEvents();
+
+        json issue;
+        for (const auto &path : issue_files()) {
+            if (previous_files.contains(path)) continue;
+            if (path.extension() == ".json") {
+                ifstream file(path);
+                file >> issue;
+            }
+            filesystem::remove(path);
+        }
+        expect(issue.is_object());
+        if (!issue.is_object()) return;
+
+        const auto contains_text = [](const json &rows, const char *field, const std::string &text) {
+            return std::any_of(rows.begin(), rows.end(), [&](const json &row) {
+                return row.value(field, std::string{}).find(text) != std::string::npos;
+            });
+        };
+        for (const auto &[label, fleet_name] : expected) {
+            expect(contains_text(issue["events"], "text", "The " + label + " " + fleet_name));
+            expect(contains_text(issue["quests"], "text", "commands the " + label + " '" + fleet_name + "'"));
+            expect(contains_text(report["bounty_quests"]["global"], "description", "The " + label + " " + fleet_name));
         }
     };
 

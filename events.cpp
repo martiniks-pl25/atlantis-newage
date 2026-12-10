@@ -663,7 +663,7 @@ void SettlementStatsFact::GetEvents(std::list<Event> &events) {
 // --- PirateSightingFact ---
 
 void PirateSightingFact::GetEvents(std::list<Event> &events) {
-    std::string text = "The pirate galley ";
+    std::string text = "The " + vessel_label + " ";
     text += ship_name;
     text += " under ";
     text += captain_name;

@@ -566,7 +566,9 @@ Faction *Game::CheckVictory()
                 } else {
                     message = "Quest: ";
                     message += l->unit->name;
-                    message += " commands the pirate galley '";
+                    message += " commands the ";
+                    message += l->obj->PirateVesselLabel();
+                    message += " '";
                     message += l->obj->name;
                     message += "', last sighted in the ";
                     message += TerrainDefs[TerrainDefs[l->region->type].similar_type].name;
@@ -591,7 +593,9 @@ Faction *Game::CheckVictory()
         if (!l || is_pirate_hideout_room(l->region)) continue;
         std::string message = "Quest: ";
         message += l->unit->name;
-        message += " commands the pirate galley '";
+        message += " commands the ";
+        message += l->obj->PirateVesselLabel();
+        message += " '";
         message += (l->obj ? l->obj->name : "unknown galley");
         message += "', last sighted in the ";
         message += TerrainDefs[TerrainDefs[l->region->type].similar_type].name;

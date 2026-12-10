@@ -126,6 +126,7 @@ class Object
         void SetNumShips(int, int);
         void AddShip(int);
         AString FleetDefinition();
+        const char *PirateVesselLabel();
         int FleetCapacity();
         int FleetLoad();
         int SailThroughCheck(int dir);

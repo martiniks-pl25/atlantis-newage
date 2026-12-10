@@ -454,6 +454,12 @@ void Object::AddShip(int type)
     SetNumShips(type, num);
 }
 
+/** @brief Names a pirate vessel in reports based on the actual ships in its fleet. */
+const char *Object::PirateVesselLabel()
+{
+    return ships.size() == 1 && GetNumShips(I_GALLEY) == 1 ? "pirate galley" : "pirate fleet";
+}
+
 /* Returns the String 'Fleet' for multi-ship fleets
  * and the name of the ship for single ship fleets
  */

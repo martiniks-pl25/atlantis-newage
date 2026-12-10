@@ -221,6 +221,7 @@ public:
     ~PirateSightingFact() override = default;
     void GetEvents(std::list<Event> &events) override;
 
+    std::string vessel_label = "pirate fleet";
     std::string ship_name;
     std::string captain_name;
     std::string terrain_name;

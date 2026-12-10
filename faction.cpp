@@ -1168,11 +1168,11 @@ void Faction::build_json_report(json& j, Game *game, size_t **citems) {
                 if (loc && !game->is_pirate_hideout_room(loc->region)) {
                     Unit    *cap = loc->unit;
                     ARegion *r   = loc->region;
-                    // cap->object->name already contains "[num]"; cap->name already
+                    // loc->obj->name already contains "[num]"; cap->name already
                     // contains "(num)" — don't add them again.
-                    std::string sname = cap->object ? cap->object->name : "pirate galley";
                     std::string terr  = TerrainDefs[TerrainDefs[r->type].similar_type].name;
-                    return "The pirate galley " + sname + " under " + cap->name +
+                    return std::string("The ") + loc->obj->PirateVesselLabel() + " " + loc->obj->name +
+                           " under " + cap->name +
                            " was last sighted in the " + terr + " of " + r->name + ".";
                 }
                 return "A dangerous pirate captain (" + std::to_string(q->target) + ") is at large.";
