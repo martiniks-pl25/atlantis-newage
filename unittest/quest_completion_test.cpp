@@ -362,4 +362,58 @@ ut::suite<"QuestCompletion"> quest_completion_suite = [] {
                quest_rewards.find("tokens") != string::npos)
             << "rewards string must use plural for >1 token";
     };
+
+    // -----------------------------------------------------------------------
+    "neither another region nor maintenance earns the Town Hall bounty"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        Faction *fac = helper.create_faction("Builders");
+        Unit *builder = helper.get_first_unit(fac);
+        ARegion *r = builder->object->region;
+        expect(r->town != nullptr) << "starting region must have a settlement";
+
+        helper.create_building(r, builder, O_TOWN_HALL);
+        Object *hall = builder->object;
+        expect(hall != nullptr) << "hall must be created";
+        if (!hall) return;
+        hall->incomplete = -1;  // one structure point left inside the reserve
+        int before = hall->incomplete;
+        builder->items.SetNum(I_WOOD, 30);
+        helper.set_skill_level(builder, S_BUILDING, 3);
+
+        auto q = make_shared<Quest>();
+        q->scope = Quest::SCOPE_LOCAL;
+        q->subtype = Quest::LOCAL_BUILD_TOWN_HALL;
+        q->regionnum = q->issuer_region = r->num;
+        q->building = O_TOWN_HALL;
+        q->tokens = 1;
+        quests.push_back(q);
+
+        ARegion *other = helper.get_region(0, 0, 0);
+        if (other == r) other = helper.get_region(1, 1, 0);
+        expect(other && other != r);
+        if (!other || other == r) return;
+        Unit *visitor = helper.create_unit(fac, other);
+        string rewards;
+        expect(quests.check_town_hall_quest(other, visitor, &rewards, helper.get_regions()) == 0);
+        expect(visitor->items.GetNum(I_BOUNTY) == 0_i);
+        expect(quests.size() == 1_ul);
+
+        int saved_decay = Globals->DECAY;
+        Globals->DECAY = 1;     // allow maintenance on an already finished hall
+        stringstream ss;
+        ss << "#atlantis " << fac->num << " \"mypassword\"\n";
+        ss << "unit " << builder->num << "\n";
+        ss << "build\n";
+        helper.parse_orders(fac->num, ss, nullptr);
+        helper.run_month_orders();
+        Globals->DECAY = saved_decay;
+
+        expect(fac->errors.empty()) << "the BUILD must repair, not hit 'is finished'";
+        expect(hall->incomplete < before) << "the hall must actually be repaired";
+        expect(builder->items.GetNum(I_BOUNTY) == 0) << "repair must not pay a bounty";
+        expect(quests.size() == 1_ul) << "quest must remain while the hall is not rebuilt";
+    };
 };

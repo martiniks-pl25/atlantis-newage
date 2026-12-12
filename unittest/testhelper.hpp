@@ -149,6 +149,9 @@ public:
     void run_generate_quests_for_mayor(ARegion *r, Unit *mayor) {
         game.GenerateLocalQuestsForMayor(r, mayor);
     }
+    void run_generate_town_hall_quest_for_mayor(ARegion *r, Unit *mayor) {
+        game.GenerateTownHallQuestForMayor(r, mayor);
+    }
     // Remove all monfaction units from every object in every domain region.
     // Use before quest generation tests to ensure pre-spawned world monsters
     // (from NewGame CreateWMons/CreateLMons) don't compete for hunt slots.

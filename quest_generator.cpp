@@ -290,6 +290,75 @@ void Game::ExpireLocalQuests() {
 }
 
 // ---------------------------------------------------------------------------
+// GenerateTownHallQuestForMayor — starter Town Hall construction bounty.
+// ---------------------------------------------------------------------------
+
+namespace {
+/// Reward for completing the starter Town Hall quest. Fixed by design: the
+/// quest is a nudge to open the notice board, not an income source.
+constexpr int TOWN_HALL_QUEST_TOKENS = 1;
+}
+
+/**
+ * @brief Issues the standalone "build the Town Hall" quest for a settlement that has none.
+ *
+ * A settlement without any O_TOWN_HALL object (completed or still under
+ * construction) offers exactly one indefinite construction bounty. The mayor
+ * stands outdoors in that case, so the normal city-key (I_CORNUCOPIA) gate of
+ * the regular quest board does not apply: this quest is issued without it.
+ *
+ * The quest is standalone — it does not count against
+ * quests.generation.per_mayor — and has no TTL (expires_turn == 0). It persists
+ * while the hall is under construction, is paid exactly once to the builder who
+ * finishes it, and is otherwise removed by the orphan sweep when the issuing
+ * mayor dies. A fully demolished hall therefore allows a fresh quest next turn.
+ *
+ * @param city  Settlement region the quest belongs to (must have a town).
+ * @param mayor Living U_MAYOR standing in @p city.
+ * @note Consumes no RNG, so the rest of turn processing keeps its RNG stream.
+ * @see Game::GenerateLocalQuestsForMayor, QuestList::check_town_hall_quest
+ */
+void Game::GenerateTownHallQuestForMayor(ARegion *city, Unit *mayor) {
+    if (!city->town) return;
+    if (!mayor || mayor->type != U_MAYOR || mayor->GetMen() <= 0) return;
+    // The issuer must stand outdoors: with no hall object present, the dummy
+    // object is the only place a mayor can be.
+    Object *outdoor = city->GetDummy();
+    if (!outdoor || mayor->object != outdoor) return;
+
+    // Any hall object blocks the offer, including one still under construction.
+    for (const auto o : city->objects)
+        if (o->type == O_TOWN_HALL) return;
+
+    // One quest per settlement: never duplicate while it is still active.
+    for (const auto& q : quests) {
+        if (q->scope == Quest::SCOPE_LOCAL &&
+            q->subtype == Quest::LOCAL_BUILD_TOWN_HALL &&
+            q->issuer_region == city->num)
+            return;
+    }
+
+    auto q           = make_shared<Quest>();
+    q->num           = questseq++;
+    q->scope         = Quest::SCOPE_LOCAL;
+    q->subtype       = Quest::LOCAL_BUILD_TOWN_HALL;
+    q->tokens        = TOWN_HALL_QUEST_TOKENS;
+    q->issuer_unit   = mayor->num;
+    q->issuer_region = city->num;
+    q->created_turn  = TurnNumber();
+    q->expires_turn  = 0;            // indefinite: completion or mayor death ends it
+    q->target        = -1;
+    q->regionnum     = city->num;    // the hall must rise in the issuer's settlement
+    q->building      = O_TOWN_HALL;
+    q->regionname    = city->town->name;
+    quests.push_back(q);
+
+    logger::write("[quest] created #" + to_string(q->num) +
+                  " LOCAL_BUILD_TOWN_HALL tokens=" + to_string(q->tokens) +
+                  " in " + city->short_print());
+}
+
+// ---------------------------------------------------------------------------
 // GenerateLocalQuestsForMayor — fill up to quests.generation.per_mayor.
 // Picks candidates from wandering monsters (LOCAL_HUNT), simple lairs
 // (LOCAL_LAIR_CLEAR), and dungeon entrances (LOCAL_LAIR_CLEAR).
@@ -343,6 +412,9 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
     int active = 0, dungeon_active = 0, hunt_active = 0, infra_active = 0;
     for (const auto& q : quests) {
         if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor->num) continue;
+        // The starter Town Hall quest is standalone: it never consumes a slot on
+        // the ordinary board, even while it lingers after the hall is built.
+        if (q->subtype == Quest::LOCAL_BUILD_TOWN_HALL) continue;
         active++;
         if (q->subtype == Quest::LOCAL_BUILD_ROAD ||
             q->subtype == Quest::LOCAL_BUILD_TOWER ||

@@ -52,6 +52,7 @@ class Quest
             LOCAL_BUILD_ROAD,  // = 9: build a missing road segment from city to neighbor
             LOCAL_BUILD_TOWER, // = 10: build a watchtower in a domain region that lacks one
             LOCAL_BUILD_INN,   // = 11: build an inn in a domain region that lacks one
+            LOCAL_BUILD_TOWN_HALL, // = 12: build the Town Hall in a settlement that has none
         };
 
         // Legacy fields — populated by Quest() ctor in quests.cpp.
@@ -81,6 +82,7 @@ class Quest
 
         // Absolute turn on which this quest expires (0 = no expiry).
         // LOCAL quests: created_turn + quests.generation.ttl (RulesetConfig).
+        // Starter LOCAL_BUILD_TOWN_HALL: 0 (indefinite, ends on completion or mayor death).
         // Dungeon LOCAL quests: min(created_turn + TTL, spawn + lifetime + dying).
         // GLOBAL quests: 0 (no TTL).
         int expires_turn = 0;
@@ -119,6 +121,9 @@ public:
     int check_tower_quest(ARegion *r, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events = nullptr);
     // Award tokens when builder completes a LOCAL_BUILD_INN quest in region r.
     int check_inn_quest(ARegion *r, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events = nullptr);
+    // Award tokens when builder completes a LOCAL_BUILD_TOWN_HALL quest in region r.
+    // Standalone starter quest: pays the completing builder without requiring awareness.
+    int check_town_hall_quest(ARegion *r, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events = nullptr);
 
     inline void push_back(std::shared_ptr<Quest> q) { quests.push_back(q); }
     inline iterator begin() { return quests.begin(); }

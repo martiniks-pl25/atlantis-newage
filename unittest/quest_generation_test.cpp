@@ -73,6 +73,52 @@ shared_ptr<Quest> make_issued_road_quest(int num, int mayor_num, ARegion *r, int
     return q;
 }
 
+// --- Starter Town Hall quest helpers ---------------------------------------
+
+Unit *find_living_mayor(ARegion *r) {
+    for (const auto o : r->objects)
+        for (const auto u : o->units)
+            if (u->type == U_MAYOR && u->GetMen() > 0) return u;
+    return nullptr;
+}
+
+// Return the settlement's living mayor, spawning a test mayor if none exists.
+Unit *ensure_mayor(UnitTestHelper& helper, ARegion *r) {
+    Unit *mayor = find_living_mayor(r);
+    if (!mayor) {
+        helper.spawn_mayor(r);
+        mayor = find_living_mayor(r);
+    }
+    return mayor;
+}
+
+// Each test starts with an empty quest list and an outdoor mayor.
+struct StarterSettlement {
+    UnitTestHelper helper;
+    Faction *settlers;
+    ARegion *region;
+    Unit *mayor;
+
+    StarterSettlement() {
+        helper.initialize_game();
+        helper.setup_turn();
+        settlers = helper.create_faction("Settlers");
+        region = helper.get_first_unit(settlers)->object->region;
+        mayor = ensure_mayor(helper, region);
+    }
+
+    void generate() {
+        helper.run_generate_town_hall_quest_for_mayor(region, mayor);
+    }
+
+    shared_ptr<Quest> starter() const {
+        for (const auto& q : quests)
+            if (q->scope == Quest::SCOPE_LOCAL && q->subtype == Quest::LOCAL_BUILD_TOWN_HALL &&
+                q->issuer_region == region->num) return q;
+        return nullptr;
+    }
+};
+
 } // anonymous namespace
 
 // ---------------------------------------------------------------------------
@@ -484,5 +530,161 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
         helper.run_generate_quests_for_mayor(r, mayor);
         expect(count_mayor_quests(mayor->num) > 0_i)
             << "once invested, the mayor issues quests again";
+    };
+
+    // =======================================================================
+    // Stage 4 — starter Town Hall construction quest
+    // =======================================================================
+
+    // -----------------------------------------------------------------------
+    "outdoor mayor issues one indefinite quest visible to settlers"_test = [] {
+        StarterSettlement town;
+        auto& [helper, settlers, r, mayor] = town;
+        expect(r->town != nullptr && mayor != nullptr);
+        if (!r->town || !mayor) return;
+        mayor->items.SetNum(I_CORNUCOPIA, 0);
+        town.generate();
+        auto q = town.starter();
+        expect(q != nullptr);
+        if (!q) return;
+        expect(q->tokens == 1_i) << "starter quest pays exactly 1 token";
+        expect(q->expires_turn == 0_i) << "starter quest is indefinite";
+        expect(q->issuer_unit == mayor->num) << "issuer is the outdoor mayor";
+        expect(q->issuer_region == r->num) << "issuer region is the settlement";
+        expect(q->regionnum == r->num) << "hall must be built in the settlement";
+        expect(q->building == O_TOWN_HALL) << "target building is the Town Hall";
+        expect(q->regionname == r->town->name) << "regionname stores the settlement";
+        expect(q->created_turn == helper.turn_number());
+
+        town.generate();
+        expect(quests.size() == 1_ul);
+        expect(town.starter() == q) << "repeat generation must keep the original offer";
+        expect(settlers->known_local_quests.count(q->num) == 0_ul);
+        helper.run_update_quest_awareness();
+        expect(settlers->known_local_quests.count(q->num) == 1_ul);
+    };
+
+    "indoor mayor or unfinished hall prevents a new offer"_test = [] {
+        StarterSettlement town;
+        auto& [helper, settlers, r, mayor] = town;
+        expect(mayor != nullptr);
+        if (!mayor) return;
+        helper.create_building(r, mayor, O_INN);
+        town.generate();
+        expect(quests.size() == 0_ul) << "mayor is inside the inn";
+
+        mayor->MoveUnit(r->GetDummy());
+        helper.create_building(r, nullptr, O_TOWN_HALL);
+        Object *hall = find_town_hall(r);
+        expect(hall != nullptr);
+        if (!hall) return;
+        hall->incomplete = 1;
+        town.generate();
+        expect(quests.size() == 0_ul) << "construction already started";
+    };
+
+    "mayor death erases the starter Town Hall quest"_test = [] {
+        StarterSettlement town;
+        town.generate();
+        expect(town.starter() != nullptr);
+        if (!town.mayor) return;
+        town.mayor->SetMen(I_LEADERS, 0);
+        town.helper.run_delete_empty_units();
+        town.helper.run_expire_local_quests();
+        expect(quests.size() == 0_ul);
+    };
+
+    "starter Town Hall quest survives save/load"_test = [] {
+        StarterSettlement town;
+        town.generate();
+        auto original = town.starter();
+        expect(original != nullptr);
+        if (!original) return;
+        stringstream ss;
+        quests.write_quests(ss);
+        quests = QuestList{};
+        quests.read_quests(ss, CURRENT_ATL_VER);
+        auto loaded = town.starter();
+        expect(loaded != nullptr);
+        if (!loaded) return;
+        expect(loaded->num == original->num);
+        expect(loaded->tokens == 1_i);
+        expect(loaded->expires_turn == 0_i);
+        expect(loaded->issuer_unit == original->issuer_unit);
+        expect(loaded->regionnum == town.region->num);
+        expect(loaded->building == O_TOWN_HALL);
+        expect(loaded->regionname == original->regionname);
+    };
+
+    "full hall lifecycle pays once and reopens the starter quest after demolition"_test = [] {
+        StarterSettlement town;
+        auto& helper = town.helper;
+        ARegion *r = town.region;
+        town.generate();
+        auto first = town.starter();
+        expect(first != nullptr);
+        if (!first) return;
+
+        Faction *builder_fac = helper.create_faction("Builders");
+        Unit *builder = helper.create_unit(builder_fac, r);
+        helper.create_building(r, builder, O_TOWN_HALL);
+        Object *hall = builder->object;
+        expect(hall != nullptr) << "hall must be created";
+        if (!hall) return;
+        hall->incomplete = 1;
+        helper.run_expire_local_quests();
+        town.generate();
+        expect(quests.size() == 1_ul);
+        expect(town.starter() == first) << "construction must preserve the original offer";
+        expect(builder_fac->known_local_quests.count(first->num) == 0_ul);
+        builder->items.SetNum(I_WOOD, 30);
+        helper.set_skill_level(builder, S_BUILDING, 3);
+
+        stringstream ss;
+        ss << "#atlantis " << builder_fac->num << " \"mypassword\"\n";
+        ss << "unit " << builder->num << "\n";
+        ss << "build\n";
+        helper.parse_orders(builder_fac->num, ss, nullptr);
+        helper.run_month_orders();
+
+        expect(hall->incomplete <= 0) << "the hall must be complete";
+        expect(builder->items.GetNum(I_BOUNTY) == 1) << "completion pays the builder";
+        expect(quests.size() == 0_ul);
+        expect(builder_fac->quest_debts[r->num] == 1_i);
+        int notices = 0;
+        for (const auto& event : builder_fac->events)
+            if (event.category == "quest" && event.message.find("Town Hall quest") != string::npos)
+                ++notices;
+        expect(notices == 1_i);
+        town.generate();
+        expect(quests.size() == 0_ul) << "a standing hall blocks another offer";
+
+        // Destroy the final structure point through the regular order handler.
+        expect(hall->GetOwner() == builder) << "the builder must own the hall";
+        hall->incomplete = ObjectDefs[O_TOWN_HALL].cost - 1;  // one point left
+        builder->destroy = 1;
+        helper.run_destroy();
+
+        bool hall_still_exists = false;
+        for (const auto o : r->objects)
+            if (o->type == O_TOWN_HALL) hall_still_exists = true;
+        expect(!hall_still_exists) << "DESTROY must remove the hall";
+
+        town.generate();
+        auto second = town.starter();
+        expect(second && second->num != first->num);
+        expect(builder->items.GetNum(I_BOUNTY) == 1_i);
+    };
+
+    "starter quest does not consume the regular mayor budget"_test = [] {
+        StarterSettlement town;
+        town.generate();
+        expect(town.starter() != nullptr);
+        if (!town.mayor) return;
+        // Put the issuer in office with the starter still on the list to isolate slot counting.
+        town.helper.create_building(town.region, town.mayor, O_TOWN_HALL);
+        town.mayor->items.SetNum(I_CORNUCOPIA, 1);
+        town.helper.run_generate_quests_for_mayor(town.region, town.mayor);
+        expect(town.helper.log_output().find("active=0 [dung=0 hunt=0 infra=0]") != string::npos);
     };
 };

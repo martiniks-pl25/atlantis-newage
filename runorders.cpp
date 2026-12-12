@@ -1247,6 +1247,20 @@ void Game::PostProcessTurn()
             }
         }
     }
+    // Starter Town Hall quest: only the outdoor mayor (dummy object) issues it.
+    // The generator itself rejects a settlement with any O_TOWN_HALL object
+    // (completed or under construction) and enforces one quest per settlement.
+    for (const auto r : regions) {
+        if (!r->town) continue;
+        Object *outdoor = r->GetDummy();
+        if (!outdoor) continue;
+        for (const auto u : outdoor->units) {
+            if (u->type == U_MAYOR && u->GetMen() > 0) {
+                GenerateTownHallQuestForMayor(r, u);
+                break;
+            }
+        }
+    }
     UpdateQuestAwareness();
 }
 

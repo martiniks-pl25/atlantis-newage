@@ -607,14 +607,19 @@ void TextReportGenerator::output(ostream& f, const json& report, bool show_regio
                 int tok = q.value("tokens", 0);
                 string reward = to_string(tok) + " Bounty Token" + (tok != 1 ? "s" : "");
                 string posted  = q.contains("posted")  ? turn_ym(q["posted"])  : "?";
-                string expires = q.contains("expires") ? turn_ym(q["expires"]) : "?";
 
                 f << ";  Reward: " << reward << ". Posted: " << posted << ".\n";
                 if (q.contains("entrance_closes")) {
                     string closes = turn_ym(q["entrance_closes"]);
                     f << ";  Entrance closes: " << closes << ".\n";
                 }
-                f << ";  Expires: " << expires << ".\n";
+                // expires is omitted for quests without a timed expiry (starter
+                // Town Hall construction quest); do not print a bogus turn 0.
+                if (q.contains("expires")) {
+                    f << ";  Expires: " << turn_ym(q["expires"]) << ".\n";
+                } else {
+                    f << ";  No expiry.\n";
+                }
                 f << ";\n";
             }
         }

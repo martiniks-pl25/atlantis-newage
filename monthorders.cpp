@@ -811,6 +811,8 @@ void Game::Run1BuildOrder(ARegion *r, Object *obj, Unit *u)
                 quests.check_tower_quest(r, u, &quest_rewards, regions, this->events);
             if (type == O_INN)
                 quests.check_inn_quest(r, u, &quest_rewards, regions, this->events);
+            if (type == O_TOWN_HALL)
+                quests.check_town_hall_quest(r, u, &quest_rewards, regions, this->events);
         }
     }
 

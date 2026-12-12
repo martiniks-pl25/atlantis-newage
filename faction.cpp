@@ -1143,6 +1143,15 @@ void Faction::build_json_report(json& j, Game *game, size_t **citems) {
                     text += " The site lies " + off + " of " + settlement + ".";
                 return text;
             }
+            if (q->subtype == Quest::LOCAL_BUILD_TOWN_HALL) {
+                ARegion *tr = (q->regionnum >= 0)
+                              ? game->regions.GetRegion(q->regionnum) : ir;
+                std::string tname = tr ? tr->name : "unknown";
+                std::string terr  = tr ? TerrainDefs[TerrainDefs[tr->type].similar_type].name
+                                       : "region";
+                return "The " + terr + " of " + tname + " has no Town Hall. The mayor of " +
+                       settlement + " offers a bounty to any faction that builds one there.";
+            }
             if (q->subtype == Quest::LOCAL_BUILD_ROAD) {
                 // regionnum = region to build in; regionname = destination settlement name.
                 ARegion *build_r = (q->regionnum >= 0)
@@ -1197,7 +1206,10 @@ void Faction::build_json_report(json& j, Game *game, size_t **citems) {
                 if (ir && ir->town) entry["settlement"] = ir->town->name;
                 else if (ir)        entry["settlement"] = ir->name;
                 if (ir) { entry["x"] = ir->xloc; entry["y"] = ir->yloc; }
-                entry["expires"] = turn_ym(q->expires_turn);
+                // expires_turn == 0 means "no timed expiry" (the starter Town Hall
+                // quest); omit the field so report consumers do not render turn 0.
+                if (q->expires_turn > 0)
+                    entry["expires"] = turn_ym(q->expires_turn);
 
                 // Dungeon quests: also show when entrance closes.
                 bool is_dungeon = (q->subtype == Quest::LOCAL_LAIR_CLEAR && q->building < 0);

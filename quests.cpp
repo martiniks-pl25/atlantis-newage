@@ -340,6 +340,47 @@ int QuestList::check_inn_quest(ARegion *r, Unit *u, std::string *quest_rewards, 
     return 1;
 }
 
+int QuestList::check_town_hall_quest(ARegion *r, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events)
+{
+    std::shared_ptr<Quest> found;
+    for (const auto& q : quests) {
+        if (q->subtype != Quest::LOCAL_BUILD_TOWN_HALL) continue;
+        if (q->regionnum != r->num) continue;
+        found = q;
+        break;
+    }
+    if (!found) return 0;
+
+    // The starter quest pays the builder who finishes the hall. Awareness is not
+    // required: the reward is for the deed, not for having read the notice board.
+    int tok = found->tokens;
+    u->items.SetNum(I_BOUNTY, u->items.GetNum(I_BOUNTY) + tok);
+    u->faction->DiscoverItem(I_BOUNTY, 0, 1);
+    u->faction->quest_debts[found->issuer_region] += tok;
+
+    // q->regionname holds the settlement name (set at quest creation).
+    std::string settlement = (found->regionname.empty() || found->regionname == "-")
+                             ? "unknown" : found->regionname;
+
+    if (quest_rewards) {
+        if (!quest_rewards->empty()) *quest_rewards += " ";
+        *quest_rewards += "Town Hall quest for the mayor of " + settlement + " completed: +" +
+                          std::to_string(tok) + " Bounty Token" + (tok != 1 ? "s" : "") + ".";
+    }
+
+    if (events) {
+        auto *f = new QuestCompletedFact();
+        f->subtype    = Quest::LOCAL_BUILD_TOWN_HALL;
+        f->settlement = settlement;
+        events->AddFact(f);
+    }
+
+    logger::write("[quest] town hall quest #" + std::to_string(found->num) +
+                  " completed by " + u->name + " in " + r->short_print());
+    erase_with_cleanup(found);
+    return 1;
+}
+
 int QuestList::check_visit_target(ARegion *r, Unit *u, std::string *quest_rewards)
 {
     std::set<std::string> intersection;

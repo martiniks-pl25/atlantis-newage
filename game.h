@@ -620,6 +620,7 @@ public:
     void UpdateQuestAwareness();
     void ExpireLocalQuests();
     void GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor);
+    void GenerateTownHallQuestForMayor(ARegion *city, Unit *mayor);
     std::set<int> ComputeMayorDomain(ARegion *city);
     void ProcessDungeons();       // dungeon.cpp — see docs/DUNGEON_SYSTEM_DESIGN.md
     // Index into activeDungeons whose room_nums contains region_num, or -1 if

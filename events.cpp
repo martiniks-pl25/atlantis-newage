@@ -826,6 +826,10 @@ void QuestCompletedFact::GetEvents(std::list<Event> &events) {
             text = "An inn now welcomes travelers in the domain of " + settlement + ".";
             score = 30;
             break;
+        case Quest::LOCAL_BUILD_TOWN_HALL:
+            text = "A new Town Hall has been completed in " + settlement + ".";
+            score = 30;
+            break;
         default:
             return;
     }
