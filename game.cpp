@@ -3301,9 +3301,69 @@ void Game::CreateCityMon(ARegion *region, int percent, int needmage)
     }
 }
 
+/**
+ * @brief Seats a mayor in a completed Town Hall and vacates its player occupants.
+ *
+ * MoveUnit removes each occupant from the hall, so iterate a snapshot. Put the
+ * arriving mayor first for building ownership and preserve the order of the NPCs.
+ *
+ * @param mayor The newly appointed mayor or the mayor moving from outdoors.
+ * @param hall The completed Town Hall where the mayor takes office.
+ * @see Game::AdjustCityMons, Object::GetOwner
+ */
+static void seat_mayor(Unit *mayor, Object *hall)
+{
+    ARegion *region = hall->region;
+    Object *outside = region->GetDummy();
+    const std::string settlement = region->town ? region->town->name : "the Nexus";
+    const std::string message = "The Mayor of " + settlement +
+        " has taken office at the Town Hall. Your unit has been asked to vacate the building.";
+
+    std::vector<Unit *> occupants;
+    for (const auto occupant : hall->units) {
+        if (!occupant->faction->is_npc) occupants.push_back(occupant);
+    }
+    for (const auto occupant : occupants) {
+        occupant->MoveUnit(outside);
+        occupant->event(message, "evict", region);
+    }
+
+    mayor->MoveUnit(hall);
+    if (hall->GetOwner() != mayor) {
+        hall->units.pop_back();
+        hall->units.push_front(mayor);
+    }
+}
+
+/**
+ * @brief Updates the settlement garrison and the mayor at the end of the turn.
+ *
+ * A mayor outside the Town Hall leaves if the replenished melee guard is below
+ * half strength. A HOSTILE guard attitude towards a faction on GUARD makes the
+ * mayor leave from either location and takes precedence in the report.
+ * When an eligible mayor takes office in a completed Town Hall, the mayor
+ * becomes its owner and player occupants move outdoors.
+ *
+ * @param r Region whose garrison and mayor are being updated.
+ * @note Hall arrivals and departures are reported once per faction with a living unit present.
+ * @see CreateMayor, AdjustCityMon
+ */
 void Game::AdjustCityMons(ARegion *r)
 {
     if (!r->town && r->type != R_NEXUS) return;
+
+    const std::string settlement = r->town ? r->town->name : "the Nexus";
+    const auto report_mayor_event = [r](const std::string& message) {
+        std::set<Faction *> recipients;
+        for (const auto obj : r->objects) {
+            for (const auto unit : obj->units) {
+                if (!unit->faction->is_npc && unit->IsAlive()) {
+                    recipients.insert(unit->faction);
+                }
+            }
+        }
+        for (const auto faction : recipients) faction->event(message, "mayor", r);
+    };
 
     int towntype = r->town ? r->town->TownType() : TOWN_CITY;
 
@@ -3416,6 +3476,10 @@ void Game::AdjustCityMons(ARegion *r)
         bool flee_by_guards = !mayor_in_hall && melee_men < melee_max * 50 / 100;
         bool flee_by_attitude = !mayor_can_stay;
         if (flee_by_guards || flee_by_attitude) {
+            const std::string reason = flee_by_attitude
+                ? " has left the settlement because the city guard is hostile toward a faction guarding it."
+                : " has fled the settlement after the city guard was weakened.";
+            report_mayor_event("The mayor of " + settlement + reason);
             mayor_unit->SetMen(I_LEADERS, 0);   // remove the mayor (men + skills)
             // Mayor flees taking ALL his possessions with him — leave nothing
             // behind. Otherwise ARegion::Kill() would hand his gear (mithril
@@ -3471,34 +3535,36 @@ void Game::AdjustCityMons(ARegion *r)
         }
     }
 
-    // --- Find an empty completed Town Hall (plan §3.2/§3.3) ---
+    // --- Find a completed Town Hall (plan §3.2/§3.3) ---
     // "Completed" = incomplete <= 0 (negative values track decay/maintenance reserve).
-    Object *empty_hall = nullptr;
+    Object *completed_hall = nullptr;
     for (const auto o : r->objects) {
-        if (o->type == O_TOWN_HALL && o->incomplete <= 0 && o->units.empty()) {
-            empty_hall = o;
+        if (o->type == O_TOWN_HALL && o->incomplete <= 0) {
+            completed_hall = o;
             break;
         }
     }
 
     // --- Mayor spawn (plan §3.2) ---
     // Need: someone on guard (city guard OR player) AND attitude ≥ NEUTRAL to all guarding players.
-    // Branch: empty completed hall → spawn into hall, no melee% gate.
+    // Branch: completed hall → spawn into hall, no melee% gate.
     //         No hall → spawn in dummy, requires melee_men ≥ 75% × melee_max.
     bool someone_on_guard = has_melee || player_on_guard;
     if (!has_mayor && someone_on_guard && mayor_can_spawn) {
-        if (empty_hall) {
-            CreateMayor(r, empty_hall);
+        if (completed_hall) {
+            CreateMayor(r, completed_hall);
+            report_mayor_event("A new mayor has taken office at the Town Hall of " + settlement + ".");
         } else if (has_melee && melee_men >= melee_max * 75 / 100) {
             CreateMayor(r);
         }
     }
 
     // --- Move existing mayor from dummy into a freshly-built Town Hall (plan §3.3) ---
-    if (has_mayor && mayor_unit && mayor_can_stay && empty_hall &&
+    if (has_mayor && mayor_unit && mayor_can_stay && completed_hall &&
         mayor_unit->object == r->GetDummy())
     {
-        mayor_unit->MoveUnit(empty_hall);
+        seat_mayor(mayor_unit, completed_hall);
+        report_mayor_event("The mayor of " + settlement + " has moved into the Town Hall.");
     }
 }
 
@@ -4077,6 +4143,9 @@ void Game::CreateGuardCommander(ARegion *r)
  * Weapons: SWOR → MSWO → ASWR (by town type, upgrade only)
  * Armor:   CARM → MCAR → ARNG (by town type, upgrade only)
  *
+ * @param r Settlement region.
+ * @param target Initial object, or null for outdoors. A completed Town Hall
+ * seats the mayor as owner and vacates player occupants.
  * @see AdjustCityMon() for equipment/treasury, AdjustCityMons() for flee/spawn logic
  */
 void Game::CreateMayor(ARegion *r, Object *target)
@@ -4109,7 +4178,11 @@ void Game::CreateMayor(ARegion *r, Object *target)
     u->SetSkill(S_OBSERVATION, ruleset_config().guards.observation(tt));
     u->SetFlag(FLAG_BEHIND, 1);
     u->SetFlag(FLAG_HOLDING, 1);
-    u->MoveUnit(target ? target : r->GetDummy());
+    if (target && target->type == O_TOWN_HALL && target->incomplete <= 0) {
+        seat_mayor(u, target);
+    } else {
+        u->MoveUnit(target ? target : r->GetDummy());
+    }
 }
 
 void Game::Equilibrate()

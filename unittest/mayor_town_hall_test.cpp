@@ -5,10 +5,12 @@ using json = nlohmann::json;
 
 #include "game.h"
 #include "gamedata.h"
+#include "market.h"
 #include "object.h"
 #include "unit.h"
 #include "quests.h"
 #include "testhelper.hpp"
+#include <sstream>
 
 namespace ut = boost::ut;
 
@@ -63,6 +65,30 @@ namespace {
         g->SetMen(I_LEADERS, 1000);   // overwhelming count to clear 50% × melee_max
         g->SetFlag(FLAG_BEHIND, 0);
         return g;
+    }
+
+    void expect_mayor_event(Faction *f, ARegion *r, const std::string& message) {
+        int count = 0;
+        for (const auto& event : f->events) {
+            if (event.category != "mayor") continue;
+            ++count;
+            ut::expect(event.region == r);
+            ut::expect(event.message == message);
+        }
+        ut::expect(count == 1);
+    }
+
+    void expect_eviction(Unit *unit, ARegion *r, int expected_count = 1) {
+        int count = 0;
+        const auto message = "The Mayor of " + r->town->name +
+            " has taken office at the Town Hall. Your unit has been asked to vacate the building.";
+        for (const auto& event : unit->faction->events) {
+            if (event.category != "evict" || event.unit != unit) continue;
+            ++count;
+            ut::expect(event.region == r);
+            ut::expect(event.message == message);
+        }
+        ut::expect(count == expected_count);
     }
 }
 
@@ -159,6 +185,7 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         helper.run_adjust_city_mons(r);
 
         expect(mayor->object == hall);
+        expect_mayor_event(f, r, "The mayor of " + r->town->name + " has moved into the Town Hall.");
     };
 
     "Mayor does NOT move into incomplete Town Hall"_test = [] {
@@ -177,7 +204,7 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         Unit *mayor = find_mayor(r);
         if (!mayor) return;
 
-        helper.create_building(r, nullptr, O_TOWN_HALL);
+        helper.create_building(r, leader, O_TOWN_HALL);
         Object *hall = find_town_hall(r);
         if (!hall) return;
         hall->incomplete = ObjectDefs[O_TOWN_HALL].cost;
@@ -185,9 +212,11 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         helper.run_adjust_city_mons(r);
 
         expect(mayor->object == r->GetDummy());
+        expect(leader->object == hall);
+        expect_eviction(leader, r, 0);
     };
 
-    "Mayor does NOT move into Town Hall while builders inside"_test = [] {
+    "Existing mayor takes ownership of an occupied Town Hall once"_test = [] {
         UnitTestHelper helper;
         helper.initialize_game();
         helper.setup_turn();
@@ -195,25 +224,49 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         Faction *f = helper.create_faction("Test Faction");
         Unit *leader = helper.get_first_unit(f);
         ARegion *r = leader->object->region;
+        expect(r->town != nullptr);
         if (!r->town) return;
         clear_city_mons(r, helper);
 
-        seed_city_guard(helper, r);
+        Unit *guard = seed_city_guard(helper, r);
         helper.spawn_mayor(r);
         Unit *mayor = find_mayor(r);
+        expect(mayor != nullptr);
         if (!mayor) return;
 
-        helper.create_building(r, leader, O_TOWN_HALL);
+        helper.create_building(r, nullptr, O_TOWN_HALL);
         Object *hall = find_town_hall(r);
+        expect(hall != nullptr);
         if (!hall) return;
-        expect(!hall->units.empty());
+        guard->MoveUnit(hall);
+        leader->MoveUnit(hall);
+        Unit *builder = helper.create_unit(f, r);
+        builder->MoveUnit(hall);
+        Faction *visitors = helper.create_faction("Visitors");
+        Unit *visitor = helper.create_unit(visitors, r);
+        visitor->MoveUnit(hall);
+        expect(hall->GetOwner() == guard);
 
         helper.run_adjust_city_mons(r);
 
-        expect(mayor->object == r->GetDummy());
+        expect(mayor->object == hall);
+        expect(hall->GetOwner() == mayor);
+        expect(guard->object == hall);
+        expect(hall->units.size() == 2_u);
+        for (Unit *unit : {leader, builder, visitor}) {
+            expect(unit->object == r->GetDummy());
+            expect_eviction(unit, r);
+        }
+
+        visitor->MoveUnit(hall);
+        helper.run_adjust_city_mons(r);
+
+        expect(visitor->object == hall);
+        expect(hall->GetOwner() == mayor);
+        expect_eviction(visitor, r);
     };
 
-    "Spawn into empty completed Town Hall does not require 75% melee guards"_test = [] {
+    "Spawn into occupied completed Town Hall does not require 75% melee guards"_test = [] {
         UnitTestHelper helper;
         helper.initialize_game();
         helper.setup_turn();
@@ -221,22 +274,32 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         Faction *f = helper.create_faction("Test Faction");
         Unit *leader = helper.get_first_unit(f);
         ARegion *r = leader->object->region;
+        expect(r->town != nullptr);
         if (!r->town) return;
         clear_city_mons(r, helper);
 
         leader->guard = GUARD_GUARD;
 
-        helper.create_building(r, nullptr, O_TOWN_HALL);
+        helper.create_building(r, leader, O_TOWN_HALL);
         Object *hall = find_town_hall(r);
+        expect(hall != nullptr);
         if (!hall) return;
 
         expect(find_mayor(r) == nullptr);
+        expect(hall->GetOwner() == leader);
 
+        helper.create_unit(f, r);
         helper.run_adjust_city_mons(r);
 
         Unit *mayor = find_mayor(r);
         expect(mayor != nullptr);
-        if (mayor) expect(mayor->object == hall);
+        if (mayor) {
+            expect(mayor->object == hall);
+            expect(hall->GetOwner() == mayor);
+        }
+        expect(leader->object == r->GetDummy());
+        expect_eviction(leader, r);
+        expect_mayor_event(f, r, "A new mayor has taken office at the Town Hall of " + r->town->name + ".");
     };
 
     "Mayor in Town Hall persists when guards drop (no attitude change)"_test = [] {
@@ -280,6 +343,8 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         helper.run_adjust_city_mons(r);
 
         expect(find_mayor(r) == nullptr);
+        expect_mayor_event(f, r, "The mayor of " + r->town->name +
+            " has fled the settlement after the city guard was weakened.");
     };
 
     "Mayor in hall flees when guard faction is HOSTILE to a guarding player"_test = [] {
@@ -306,6 +371,32 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         helper.run_adjust_city_mons(r);
 
         expect(find_mayor(r) == nullptr);
+        expect_mayor_event(f, r, "The mayor of " + r->town->name +
+            " has left the settlement because the city guard is hostile toward a faction guarding it.");
+    };
+
+    "Mayor outside the hall reports HOSTILE when both departure conditions apply"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        Faction *f = helper.create_faction("Test Faction");
+        Unit *leader = helper.get_first_unit(f);
+        ARegion *r = leader->object->region;
+        expect(r->town != nullptr);
+        if (!r->town) return;
+        clear_city_mons(r, helper);
+        helper.spawn_mayor(r);
+
+        leader->guard = GUARD_GUARD;
+        Faction *gfac = helper.get_faction(helper.get_guardfaction());
+        gfac->set_attitude(f->num, AttitudeType::HOSTILE);
+
+        helper.run_adjust_city_mons(r);
+
+        expect(find_mayor(r) == nullptr);
+        expect_mayor_event(f, r, "The mayor of " + r->town->name +
+            " has left the settlement because the city guard is hostile toward a faction guarding it.");
     };
 
     "Mayor in hall stays when guard faction is UNFRIENDLY to a guarding player"_test = [] {
@@ -396,11 +487,144 @@ ut::suite<"Mayor Town Hall"> mayor_town_hall_suite = [] {
         if (!r->town) return;
         clear_city_mons(r, helper);
 
-        helper.create_building(r, nullptr, O_TOWN_HALL);
+        helper.create_building(r, leader, O_TOWN_HALL);
+        Object *hall = find_town_hall(r);
+        expect(hall != nullptr);
+        if (!hall) return;
 
         helper.run_adjust_city_mons(r);
 
         expect(find_mayor(r) == nullptr);
+        expect(leader->object == hall);
+        expect_eviction(leader, r, 0);
+    };
+
+    "Mayor returns after hostility and evicts all occupants including newly formed units"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        Faction *f = helper.create_faction("Builders");
+        Unit *leader = helper.get_first_unit(f);
+        ARegion *r = leader->object->region;
+        expect(r->town != nullptr);
+        if (!r->town) return;
+        clear_city_mons(r, helper);
+        Faction *guards = helper.get_faction(helper.get_guardfaction());
+        leader->guard = GUARD_GUARD;
+        helper.create_building(r, nullptr, O_TOWN_HALL);
+        Object *hall = find_town_hall(r);
+        expect(hall != nullptr);
+        if (!hall) return;
+
+        // Drive only the relevant phases. Set reputation explicitly instead of
+        // waiting for random recovery in PostProcessTurn.
+        const auto orders = [&](const string& body) {
+            stringstream input;
+            input << "#atlantis " << f->num << "\nunit " << leader->num << "\n"
+                  << body << "\n#end\n";
+            helper.parse_orders(f->num, input);
+        };
+        const auto enter_hall = [&] {
+            orders("enter " + to_string(hall->num));
+            helper.run_enter();
+        };
+        r->markets.insert(r->markets.begin(),
+            new Market(Market::MarketType::M_BUY, I_LEADERS, 100, 10, 0, 10000, 1, 10));
+        const auto recruit = [&](int alias) -> Unit * {
+            orders("form " + to_string(alias) + "\nbuy 1 " + ItemDefs[I_LEADERS].abr + "\nend");
+            Unit *unit = r->GetUnitAlias(alias, f->num);
+            expect(unit != nullptr);
+            if (!unit) return nullptr;
+            unit->items.SetNum(I_SILVER, 100);
+            helper.run_buy_orders();
+            expect(unit->GetMen() == 1_i);
+            return unit;
+        };
+
+        // 1. Start with a seated, invested mayor and a live local quest.
+        helper.spawn_mayor(r, hall);
+        Unit *old_mayor = find_mayor(r);
+        expect(old_mayor != nullptr);
+        if (!old_mayor) return;
+        expect(hall->GetOwner() == old_mayor);
+        helper.run_adjust_city_mons(r);
+        helper.run_generate_quests_for_mayor(r, old_mayor);
+        const auto has_old_quests = [issuer = old_mayor->num] {
+            for (const auto& q : quests)
+                if (q->scope == Quest::SCOPE_LOCAL && q->issuer_unit == issuer) return true;
+            return false;
+        };
+        expect(has_old_quests());
+
+        // 2. Flight clears the old board before the empty unit is removed.
+        helper.setup_turn();
+        guards->set_attitude(f->num, AttitudeType::HOSTILE);
+        helper.run_adjust_city_mons(r);
+        expect(!has_old_quests());
+        helper.run_delete_empty_units();
+        expect(find_mayor(r) == nullptr);
+        expect(hall->units.empty());
+
+        // 3–4. ENTER precedes FORM by a turn because FORM runs during parsing.
+        helper.setup_turn();
+        enter_hall();
+        helper.run_adjust_city_mons(r);
+        expect(hall->GetOwner() == leader);
+        helper.setup_turn();
+        Unit *inside = recruit(1);
+        if (!inside) return;
+        helper.run_adjust_city_mons(r);
+        expect(inside->object == hall);
+
+        // 5. UNFRIENDLY still blocks a successor.
+        helper.setup_turn();
+        guards->set_attitude(f->num, AttitudeType::UNFRIENDLY);
+        helper.run_adjust_city_mons(r);
+        expect(find_mayor(r) == nullptr);
+        expect(hall->GetOwner() == leader);
+        expect_eviction(leader, r, 0);
+        expect_eviction(inside, r, 0);
+
+        // 6. Unit numbers can be reused. The old object remains in regional
+        // cleanup storage until ClearHell, so compare the actual units.
+        helper.setup_turn();
+        guards->set_attitude(f->num, AttitudeType::NEUTRAL);
+        helper.run_adjust_city_mons(r);
+        Unit *mayor = find_mayor(r);
+        expect(mayor != nullptr);
+        if (!mayor) return;
+        expect(mayor != old_mayor);
+        expect(hall->GetOwner() == mayor);
+        expect(hall->units.size() == 1_u);
+        expect(mayor->items.GetNum(I_CORNUCOPIA) == 0_i);
+        for (auto unit : {leader, inside}) {
+            expect(unit->object == r->GetDummy());
+            expect_eviction(unit, r);
+        }
+
+        // 7. A neutral player cannot re-enter. The mayor receives the seal.
+        helper.setup_turn();
+        const auto errors = f->errors.size();
+        enter_hall();
+        expect(f->errors.size() == errors + 1);
+        if (f->errors.size() > errors) {
+            expect(f->errors.back().unit == leader);
+            expect(f->errors.back().message == "ENTER: Is refused entry.");
+        }
+        expect(leader->object == r->GetDummy());
+        helper.run_adjust_city_mons(r);
+        expect(mayor->items.GetNum(I_CORNUCOPIA) == 1_i);
+
+        // 8. FORM now starts outside, without another eviction.
+        helper.setup_turn();
+        Unit *outside = recruit(2);
+        if (!outside) return;
+        expect(outside->object == r->GetDummy());
+        helper.run_adjust_city_mons(r);
+        expect(hall->GetOwner() == mayor);
+        expect_eviction(leader, r);
+        expect_eviction(inside, r);
+        expect_eviction(outside, r, 0);
     };
 
     "Mayor killed in combat has quests cleaned up at the end of the turn"_test = [] {
