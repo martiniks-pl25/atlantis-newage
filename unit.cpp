@@ -580,6 +580,28 @@ static inline void trim(string& s) {
     s.erase(find_if_not(s.rbegin(), s.rend(), [](char c){ return isspace(c); }).base(), s.end());
 }
 
+/**
+ * @brief Closes the innermost TURN/FORM block of the JSON order tree.
+ *
+ * The orders parsed from a file are normally balanced, but malformed nesting
+ * can leave more closing orders than openers. An unmatched closer must stay an
+ * ordinary order at the current level rather than read a parent from an empty
+ * stack.
+ *
+ * @param parent_stack Open blocks, innermost last.
+ * @param container    Array receiving the current block's orders.
+ * @note Leaves both arguments unchanged when no block is open.
+ */
+static void close_order_block(stack<json>& parent_stack, json& container) {
+    if (parent_stack.empty()) return;
+
+    json parent = parent_stack.top();
+    parent_stack.pop();
+    // The opener is the last order pushed into the parent array.
+    parent.back()["nested"] = container;
+    container = parent;
+}
+
 json Unit::write_json_orders()
 {
     stack<json> parent_stack;
@@ -605,11 +627,7 @@ json Unit::write_json_orders()
 
         // Okay, if we are at the end of a form/turn block, we need to move back up the stack.
         if (order_val == O_ENDTURN || order_val == O_ENDFORM) {
-            json parent = parent_stack.top();
-            parent_stack.pop();
-            // Get the last element of the parent array which is what contains the nested orders
-            parent.back()["nested"] = container;
-            container = parent;
+            close_order_block(parent_stack, container);
         }
         trim(order);
         container.push_back( { { "order", order } } );
@@ -640,11 +658,7 @@ json Unit::write_json_orders()
                 token = temp.get_token();
                 int order_val = token ? Parse1Order(token) : NORDERS;
                 if (order_val == O_ENDTURN || order_val == O_ENDFORM) {
-                    json parent = parent_stack.top();
-                    parent_stack.pop();
-                    // Get the last element of the parent array which is what contains the nested orders
-                    parent.back()["nested"] = container;
-                    container = parent;
+                    close_order_block(parent_stack, container);
                 }
                 trim(order);
                 container.push_back( { { "order", order } } );
@@ -654,11 +668,7 @@ json Unit::write_json_orders()
                 }
             }
             if (wrap_turn_block) {
-                json parent = parent_stack.top();
-                parent_stack.pop();
-                // Get the last element of the parent array which is what contains the nested orders
-                parent.back()["nested"] = container;
-                container = parent;
+                close_order_block(parent_stack, container);
                 container.push_back( { { "order", "ENDTURN" } } );
             }
             wrap_turn_block = true; // All future turn blocks get wrapped.
@@ -675,11 +685,7 @@ json Unit::write_json_orders()
                 token = temp.get_token();
                 int order_val = token ? Parse1Order(token) : NORDERS;
                 if (order_val == O_ENDTURN || order_val == O_ENDFORM) {
-                    json parent = parent_stack.top();
-                    parent_stack.pop();
-                    // Get the last element of the parent array which is what contains the nested orders
-                    parent.back()["nested"] = container;
-                    container = parent;
+                    close_order_block(parent_stack, container);
                 }
                 trim(order);
                 container.push_back( { { "order", order } } );
@@ -688,11 +694,7 @@ json Unit::write_json_orders()
                     container = json::array();
                 }
             }
-            json parent = parent_stack.top();
-            parent_stack.pop();
-            // Get the last element of the parent array which is what contains the nested orders
-            parent.back()["nested"] = container;
-            container = parent;
+            close_order_block(parent_stack, container);
             container.push_back( { { "order", "ENDTURN" } } );
         }
     }

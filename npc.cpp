@@ -752,6 +752,12 @@ bool fleet_has_captain(Object *fleet)
  * hand kept costs the region pop_cost people.
  *
  * @param rules Press-gang tuning (default: the ruleset's pirates.recruit)
+ * @note Emits at most one aggregate line per turn, prefixed
+ *       "PirateRecruitLandCrew:", with recruited_fleets / pirates /
+ *       population_lost / offshore_fleets / at_cap. Fleet metrics count
+ *       distinct fleet objects, not crew stacks. at_cap counts the fleets a
+ *       recruitment pass found already full. Nothing is logged when no fleet
+ *       recruited and no fleet was found at capacity.
  */
 void Game::PirateRecruitLandCrew(const RecruitRules& rules)
 {
@@ -763,6 +769,14 @@ void Game::PirateRecruitLandCrew(const RecruitRules& rules)
     const int intake_down = rules.intake_down;
     const int pop_cost = rules.pop_cost;
     const int offshore_pct = rules.offshore_pct;
+
+    // Totals for the single aggregate log line. Fleet counts are sets of fleet
+    // objects: a hull can carry more than one crew stack and must count once.
+    std::set<Object *> recruited_fleets;
+    std::set<Object *> offshore_fleets;
+    std::set<Object *> at_cap_fleets;
+    int pirates_recruited = 0;
+    int population_lost = 0;
 
     // Stage 1: what each land hex gives up in a month is what a recruiter could
     // hire out of it: one market unit per MEN_PER_MARKET_UNIT people. Built up
@@ -786,10 +800,10 @@ void Game::PirateRecruitLandCrew(const RecruitRules& rules)
         int cap = (pirate_w > 0) ? obj->capacity / pirate_w : 0;
         if (cap <= 0) return;
         if (current >= cap) {
-            logger::write("PirateRecruitLandCrew: fleet \"" + obj->name + "\""
-                + " at " + obj->region->short_print()
-                + " - at cap (" + std::to_string(current) + "/" + std::to_string(cap)
-                + "), no recruitment");
+            // The pass actually reached a full crew here, which is exactly the
+            // case the per-fleet log used to report. The set keeps a hull that
+            // carries several full stacks counted once.
+            at_cap_fleets.insert(obj);
             return;
         }
 
@@ -819,16 +833,10 @@ void Game::PirateRecruitLandCrew(const RecruitRules& rules)
         target->Recruit(taken);   // the call a player's men purchase goes through
         u->items.SetNum(I_PIRATES, current + gained);
 
-        logger::write("PirateRecruitLandCrew: fleet \"" + obj->name + "\""
-            + " at " + obj->region->short_print()
-            + " - pressed " + std::to_string(gained) + " pirates"
-            + (offshore ? std::string(" off the coast of ") + target->name : std::string())
-            + " (" + std::to_string(pct) + "%, demand " + std::to_string(demand)
-            + ", ceiling " + std::to_string(ceiling)
-            + ", cost " + std::to_string(taken) + " people"
-            + ", hex left " + std::to_string(pool)
-            + ", was " + std::to_string(current)
-            + ", now " + std::to_string(current + gained) + ")");
+        recruited_fleets.insert(obj);
+        if (offshore) offshore_fleets.insert(obj);
+        pirates_recruited += gained;
+        population_lost += taken;
 
         // Notify factions present in the target hex. The press gang carries off
         // more people than it keeps; the rest never come home either.
@@ -909,6 +917,17 @@ void Game::PirateRecruitLandCrew(const RecruitRules& rules)
                 }
             }
         }
+    }
+
+    // One aggregate line per turn, omitted when nothing happened and no crew was
+    // found full. Fleet counts are distinct fleet objects, never crew stacks.
+    if (!recruited_fleets.empty() || !at_cap_fleets.empty()) {
+        logger::write("PirateRecruitLandCrew: recruited_fleets="
+            + std::to_string(recruited_fleets.size())
+            + " pirates=" + std::to_string(pirates_recruited)
+            + " population_lost=" + std::to_string(population_lost)
+            + " offshore_fleets=" + std::to_string(offshore_fleets.size())
+            + " at_cap=" + std::to_string(at_cap_fleets.size()));
     }
 }
 

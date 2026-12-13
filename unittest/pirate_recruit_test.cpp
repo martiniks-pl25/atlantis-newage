@@ -690,3 +690,185 @@ ut::suite<"PirateRecruit"> pirate_recruit_suite = [] {
         Globals->DYNAMIC_POPULATION = saved;
     };
 };
+
+// ---------------------------------------------------------------------------
+// Logging: one aggregate line per pass, never one line per fleet. The fleet
+// metrics count fleet objects, so a hull carrying two crew stacks counts once.
+// ---------------------------------------------------------------------------
+
+static size_t count_log_entries(const std::string &log, const std::string &needle)
+{
+    size_t count = 0;
+    for (size_t pos = log.find(needle); pos != std::string::npos;
+         pos = log.find(needle, pos + needle.size()))
+        ++count;
+    return count;
+}
+
+static std::string log_line_starting_with(const std::string &log, const std::string &prefix)
+{
+    size_t pos = log.find(prefix);
+    if (pos == std::string::npos) return {};
+    size_t end = log.find('\n', pos);
+    return log.substr(pos, end == std::string::npos ? std::string::npos : end - pos);
+}
+
+// Adds a second pirate crew stack to an existing fleet object. The engine keeps
+// one crew unit per fleet; the logging tests deliberately stack two to prove the
+// aggregate counts fleet objects, not crew units.
+static Unit *add_pirate_crew(UnitTestHelper &helper, Object *fleet, int pirates)
+{
+    Faction *monfac = helper.get_faction(helper.get_monfaction());
+    Unit *u = helper.game_object().GetNewUnit(monfac);
+    u->type = U_WMON;
+    u->guard = GUARD_AVOID;
+    u->SetFlag(FLAG_HOLDING, 1);
+    u->items.SetNum(I_PIRATES, pirates);
+    u->MoveUnit(fleet);
+    return u;
+}
+
+ut::suite<"PirateRecruitLogging"> pirate_recruit_logging_suite = [] {
+    using namespace ut;
+
+    "a recruiting pass writes exactly one aggregate line with its totals"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ARegion *r = helper.get_region(0, 0, 0);
+        r->type = R_PLAIN;
+        r->population = 1000;
+        if (r->town) r->town->pop = 0;
+
+        Unit *pirates = helper.create_npc_pirate_fleet(r, 10);
+        int before = pirates->items.GetNum(I_PIRATES);
+
+        helper.run_pirate_recruit_land_crew(RecruitRules{ .pop_cost = 2 });
+
+        int gained = pirates->items.GetNum(I_PIRATES) - before;
+        expect(gained >= 1) << "the fleet must recruit for the log line to exist";
+
+        std::string log = helper.log_output();
+        expect(count_log_entries(log, "PirateRecruitLandCrew:") == 1_ul)
+            << "one aggregate line per pass, never one line per fleet";
+
+        std::string expected = "PirateRecruitLandCrew: recruited_fleets=1 pirates="
+            + std::to_string(gained)
+            + " population_lost=" + std::to_string(gained * 2)
+            + " offshore_fleets=0 at_cap=0";
+        expect(log_line_starting_with(log, "PirateRecruitLandCrew:") == expected)
+            << "the line must carry the exact prefix and field order";
+    };
+
+    "an idle pass with no full crew writes nothing"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ARegion *r = helper.get_region(0, 0, 0);
+        r->type = R_PLAIN;
+        r->population = 0;
+        if (r->town) r->town->pop = 0;
+
+        Unit *pirates = helper.create_npc_pirate_fleet(r, 10);
+        int weight = ItemDefs[I_PIRATES].weight;
+        expect(weight > 0_i) << "the fixture divides by the pirate item weight";
+        int cap = weight > 0 ? pirates->object->capacity / weight : 0;
+        expect(pirates->items.GetNum(I_PIRATES) < cap)
+            << "the crew must be below cap, or the test would log at_cap";
+
+        helper.run_pirate_recruit_land_crew();
+
+        expect(helper.log_output().find("PirateRecruitLandCrew:") == std::string::npos)
+            << "no recruitment and no full crew must not log a line";
+    };
+
+    "a full crew is reported even when nobody recruits"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ARegion *r = helper.get_region(0, 0, 0);
+        r->type = R_PLAIN;
+        // People are available, so both crew stacks are actually reached: it is
+        // the at-cap branch, not a dry pool, that skips recruitment.
+        r->population = 1000;
+        if (r->town) r->town->pop = 0;
+
+        // Cog capacity is 750 / 10 = 75. Both stacks sit at that cap, so the
+        // fleet is visited twice and must still count once in at_cap.
+        Unit *pirates = helper.create_npc_pirate_fleet(r, 75);
+        int weight = ItemDefs[I_PIRATES].weight;
+        expect(weight > 0_i) << "the fixture divides by the pirate item weight";
+        int cap = weight > 0 ? pirates->object->capacity / weight : 0;
+        expect(cap == 75_i) << "the fixture assumes a Cog holds 75 hands";
+        add_pirate_crew(helper, pirates->object, cap);
+
+        helper.run_pirate_recruit_land_crew();
+
+        std::string expected = "PirateRecruitLandCrew: recruited_fleets=0 pirates=0"
+            " population_lost=0 offshore_fleets=0 at_cap=1";
+        expect(log_line_starting_with(helper.log_output(), "PirateRecruitLandCrew:") == expected)
+            << "a full crew must log, and two crew stacks must count as one fleet";
+    };
+
+    "fleet totals count fleet objects, not crew stacks"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ARegion *r = helper.get_region(0, 0, 0);
+        r->type = R_PLAIN;
+        r->population = 1000;
+        if (r->town) r->town->pop = 0;
+
+        Unit *first = helper.create_npc_pirate_fleet(r, 10);
+        Unit *second = add_pirate_crew(helper, first->object, 10);
+
+        helper.run_pirate_recruit_land_crew(RecruitRules{ .pop_cost = 2 });
+
+        int gained = (first->items.GetNum(I_PIRATES) - 10)
+                   + (second->items.GetNum(I_PIRATES) - 10);
+        expect(gained >= 2) << "both crew stacks must sign somebody on";
+
+        std::string expected = "PirateRecruitLandCrew: recruited_fleets=1 pirates="
+            + std::to_string(gained)
+            + " population_lost=" + std::to_string(gained * 2)
+            + " offshore_fleets=0 at_cap=0";
+        expect(log_line_starting_with(helper.log_output(), "PirateRecruitLandCrew:") == expected)
+            << "two crew stacks on one hull must count as one recruited fleet";
+    };
+
+    "offshore recruitment counts distinct fleets in its own field"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+
+        ARegion *ocean = helper.get_region(1, 3, 0);
+        ocean->type = R_OCEAN;
+        for (int d = 0; d < NDIRS; d++) ocean->neighbors[d] = nullptr;
+
+        ARegion *coast = helper.get_region(0, 2, 0);
+        coast->type = R_PLAIN;
+        coast->population = 1000;   // allowance 40, enough for both fleets
+        if (coast->town) coast->town->pop = 0;
+        ocean->neighbors[D_NORTH] = coast;
+
+        Unit *first  = helper.create_npc_pirate_fleet(ocean, 40);
+        Unit *second = helper.create_npc_pirate_fleet(ocean, 40);
+
+        helper.run_pirate_recruit_land_crew(RecruitRules{ .pop_cost = 2 });
+
+        int gained = (first->items.GetNum(I_PIRATES) - 40)
+                   + (second->items.GetNum(I_PIRATES) - 40);
+        expect(gained >= 2) << "both offshore fleets must recruit";
+
+        std::string expected = "PirateRecruitLandCrew: recruited_fleets=2 pirates="
+            + std::to_string(gained)
+            + " population_lost=" + std::to_string(gained * 2)
+            + " offshore_fleets=2 at_cap=0";
+        expect(log_line_starting_with(helper.log_output(), "PirateRecruitLandCrew:") == expected)
+            << "each offshore fleet counts once, by fleet object";
+    };
+};

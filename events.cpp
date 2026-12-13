@@ -794,6 +794,97 @@ void DungeonFact::GetEvents(std::list<Event> &events) {
     });
 }
 
+namespace {
+
+/// An authored Gazette line for one completed structure type.
+struct StructureGazette {
+    int object_type;   ///< ObjectDefs index (O_FARM, O_RANCH, ...).
+    const char *text;  ///< Authored line; `{town}` is the issuing settlement.
+};
+
+/// Ten structure Gazette lines from the approved copy.
+const StructureGazette kStructureGazette[] = {
+    { O_FARM, "The millers of {town} have a new name to enter in their ledgers. A Farm has opened in the district." },
+    { O_RANCH, "The first cattle bells ring out across the yards of a new Ranch in the district of {town}." },
+    { O_MINE, "The smiths of {town} have raised a toast to the crew that opened the district's new Mine." },
+    { O_QUARRY, "The masons of {town} have chosen the first block to be cut at the new Quarry." },
+    { O_TIMBERYARD, "Freshly cut logs lie stacked by length at the new Timber Yard in the district of {town}." },
+    { O_TRAPPINGHUT, "Trappers in the lands of {town} now have a roof over their drying racks. The new Trapping Hut is ready for use." },
+    { O_STABLE, "The grooms of {town} have laid fresh straw in the district's new Stables." },
+    { O_OASIS, "Caravans from {town} have a new watering stop. The troughs at the new Oasis are full." },
+    { O_TEMPLE, "The scent of crushed herbs filled the air as the priests of {town} dedicated a new Temple." },
+    { O_CARAVANSERAI, "The great gates of a new Caravanserai have opened to merchants in the lands of {town}." },
+};
+
+/// Five Town Hall Gazette lines from the approved copy.
+const char *const kTownHallGazette[] = {
+    "The doors of the new Town Hall in {town} opened this morning. The first petitioners were waiting outside.",
+    "The clerk of {town} has carried the last ledger into the new Town Hall. For the first time in years, he can see the floor beneath his bed.",
+    "The first meeting in the new Town Hall of {town} began with a long debate over who should have the honour of opening it.",
+    "The council seal of {town} has a home at last. The mayor pressed it into warm wax on the deed to the new Town Hall.",
+    "At dusk the builders hung the doors of the new Town Hall in {town}. By dawn the townsfolk had pinned seven petitions to them."
+};
+
+/**
+ * @brief Expands the literal `{town}` token once, without recursion.
+ *
+ * The scan resumes after the inserted settlement name, so text that arrives
+ * with the replacement is never expanded a second time.
+ *
+ * @param text Authored Gazette line containing zero or more `{town}` tokens.
+ * @param town Issuing settlement name.
+ * @return Text with each token replaced by `town`.
+ */
+std::string expand_town(const char *text, const std::string &town)
+{
+    static const std::string token = "{town}";
+    std::string out(text);
+    for (std::size_t pos = 0; (pos = out.find(token, pos)) != std::string::npos; ) {
+        out.replace(pos, token.size(), town);
+        pos += town.size();
+    }
+    return out;
+}
+
+/**
+ * @brief Finds the authored Gazette line for a completed structure.
+ *
+ * The completed fact carries the ObjectDefs display name, so the lookup
+ * compares that name against the ten structure entries from the approved copy.
+ *
+ * @param building_name ObjectDefs name carried by `QuestCompletedFact`.
+ * @return Authored line, or nullptr when the type is not in the copy.
+ */
+const char *structure_gazette(const std::string &building_name)
+{
+    for (const auto &entry : kStructureGazette) {
+        if (entry.object_type >= 0 && entry.object_type < NOBJECTS &&
+            building_name == ObjectDefs[entry.object_type].name) {
+            return entry.text;
+        }
+    }
+    return nullptr;
+}
+
+/**
+ * @brief Selects the authored Town Hall Gazette line for a completed quest.
+ *
+ * Uses zero-based `quest_num % 5`. The modulo is normalised so a negative id
+ * still lands inside the table. No turn RNG is consumed, so the wording is
+ * stable across reports and reruns.
+ *
+ * @param quest_num Completed quest id (`Quest::num`).
+ * @return Authored line; `{town}` is not yet expanded.
+ */
+const char *town_hall_gazette(int quest_num)
+{
+    constexpr int count = sizeof(kTownHallGazette) / sizeof(kTownHallGazette[0]);
+    const int index = ((quest_num % count) + count) % count;
+    return kTownHallGazette[index];
+}
+
+} // namespace
+
 // --- QuestCompletedFact ---
 
 void QuestCompletedFact::GetEvents(std::list<Event> &events) {
@@ -815,21 +906,28 @@ void QuestCompletedFact::GetEvents(std::list<Event> &events) {
             score = 75;
             break;
         case Quest::LOCAL_BUILD_ROAD:
-            text = "A new road in the domain of " + settlement + " has been completed.";
+            text = expand_town("The carters of {town} were first to try the newly finished stretch of road.", settlement);
             score = 30;
             break;
         case Quest::LOCAL_BUILD_TOWER:
-            text = "A watchtower now stands guard in the domain of " + settlement + ".";
+            text = expand_town("The watch of {town} has posted the first pair of sentries at the new Tower.", settlement);
             score = 30;
             break;
         case Quest::LOCAL_BUILD_INN:
-            text = "An inn now welcomes travelers in the domain of " + settlement + ".";
+            text = expand_town("The sign of a new Inn swings above the door in the lands of {town}. The common room is already full of stories.", settlement);
             score = 30;
             break;
         case Quest::LOCAL_BUILD_TOWN_HALL:
-            text = "A new Town Hall has been completed in " + settlement + ".";
+            text = expand_town(town_hall_gazette(quest_num), settlement);
             score = 30;
             break;
+        case Quest::LOCAL_BUILD_STRUCTURE: {
+            const char *line = structure_gazette(building_name);
+            text = line ? expand_town(line, settlement)
+                        : "A new " + building_name + " has been completed in the domain of " + settlement + ".";
+            score = 30;
+            break;
+        }
         default:
             return;
     }

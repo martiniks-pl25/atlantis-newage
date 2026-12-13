@@ -141,4 +141,100 @@ ut::suite<"order_parsing"> order_parsing_suite = []
     expect(unit->monthorders == nullptr)
       << "bare TEACH (no students) must not create a month order";
   };
+
+  // Regression: a repeating FORM child keeps a pointer back to its parent. If that
+  // child is later selected again by its numeric id, a second FORM is rejected as
+  // nested, but the following END is still written to the parent's oldorders with
+  // no matching opener. Reporting that parent must not fall off the block stack.
+  "write_json_orders survives an orphan END from a stale FORM child"_test = [] {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+
+    Faction *faction = helper.create_faction("Test Faction");
+    Unit *parent = helper.get_first_unit(faction);
+    expect(parent != nullptr) << "precondition: faction has a starting unit";
+    if (!parent) return;
+
+    // First submission: a repeating form block that is closed correctly.
+    // The parent records @FORM 1, TURN, ENDTURN and END in its oldorders.
+    std::stringstream first;
+    first << "#atlantis " << faction->num << "\n";
+    first << "unit " << parent->num << "\n";
+    first << "@FORM 1\n";
+    first << "TURN\n";
+    first << "ENDTURN\n";
+    first << "END\n";
+    helper.parse_orders(faction->num, first, nullptr);
+
+    // The @FORM child is a freshly allocated unit; find it through the parent link.
+    Unit *child = parent->object->GetUnitAlias(1, faction->num);
+    expect(child != nullptr) << "precondition: @FORM allocated a child unit";
+    if (!child) return;
+    expect(!parent->oldorders.empty())
+      << "precondition: parent recorded the @FORM block";
+
+    // Second submission: select the still-attached child by its numeric id.
+    // FORM 2 is rejected as nested, but END is still appended to the parent's
+    // oldorders, leaving an END with no opener. A later ordinary order follows.
+    std::stringstream second;
+    second << "#atlantis " << faction->num << "\n";
+    second << "unit " << child->num << "\n";
+    second << "FORM 2\n";
+    second << "END\n";
+    second << "@MOVE N\n";
+    helper.parse_orders(faction->num, second, nullptr);
+
+    int end_orders = 0;
+    for (const auto &order : parent->oldorders) {
+      if (order == "END") ++end_orders;
+    }
+    expect(end_orders == 2)
+      << "precondition: the stray END reaches the parent oldorders";
+
+    // Reporting the parent must survive the malformed order stream.
+    json orders = parent->write_json_orders();
+    expect(orders.is_array()) << "write_json_orders must return an order array";
+
+    // The original @FORM block must still be a valid nested TURN/ENDTURN block.
+    bool has_form_block = false;
+    for (const auto &entry : orders) {
+      if (!entry.is_object() || !entry.contains("order")
+          || !entry["order"].is_string()) {
+        continue;
+      }
+      if (entry["order"].get<std::string>() != "@FORM 1") continue;
+      if (!entry.contains("nested") || !entry["nested"].is_array()) continue;
+
+      bool has_turn = false;
+      bool has_endturn = false;
+      for (const auto &inner : entry["nested"]) {
+        if (!inner.is_object() || !inner.contains("order")
+            || !inner["order"].is_string()) {
+          continue;
+        }
+        const std::string inner_order = inner["order"].get<std::string>();
+        if (inner_order == "TURN") has_turn = true;
+        if (inner_order == "ENDTURN") has_endturn = true;
+      }
+      if (has_turn && has_endturn) has_form_block = true;
+    }
+    expect(has_form_block)
+      << "the valid nested @FORM/TURN/ENDTURN block must survive";
+
+    // The ordinary order issued after the stray END must still be reported at
+    // the top level (its stored form may keep the leading '@').
+    bool has_move_order = false;
+    for (const auto &entry : orders) {
+      if (!entry.is_object() || !entry.contains("order")
+          || !entry["order"].is_string()) {
+        continue;
+      }
+      if (entry["order"].get<std::string>().find("MOVE N") != std::string::npos) {
+        has_move_order = true;
+      }
+    }
+    expect(has_move_order)
+      << "the ordinary order after the stray END must survive";
+  };
 };

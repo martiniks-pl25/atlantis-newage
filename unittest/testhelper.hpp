@@ -54,6 +54,20 @@ public:
     ARegion *get_region(int x, int y, int level);
     // Get all regions
     ARegionList& get_regions() { return game.regions; }
+    /**
+     * @brief Ask the next initialize_game() for a bigger, flat surface level.
+     *
+     * The default world is the fixed 2x4 fixture. A test that needs room for a
+     * domain or a real road route calls this before initialize_game(): every
+     * cell then starts as plain land named "Test Region N" with a dummy object
+     * and no town, and the test sets terrain, names and settlements itself.
+     *
+     * @param width  Level width in cells; only cells with x + y even exist.
+     * @param height Level height in cells.
+     * @note One-shot: NewGame consumes the request, so later helpers get the
+     *       default world again. No underworld level or starting city is made.
+     */
+    void set_surface_world_size(int width, int height);
     // get the game month
     int get_month() { return game.month; }
     // Find the first unit for a given faction
@@ -148,6 +162,12 @@ public:
     std::list<Faction*>& get_factions() { return game.factions; }
     void run_generate_quests_for_mayor(ARegion *r, Unit *mayor) {
         game.GenerateLocalQuestsForMayor(r, mayor);
+    }
+    // Production entry point: gathers every invested mayor, fills each board
+    // with the targets he is the closest proposer for, then hands a target he
+    // leaves unposted to the next eligible proposer in the same turn.
+    void run_generate_quests_for_all_mayors() {
+        game.GenerateLocalQuestsForAllMayors();
     }
     void run_generate_town_hall_quest_for_mayor(ARegion *r, Unit *mayor) {
         game.GenerateTownHallQuestForMayor(r, mayor);
@@ -260,5 +280,10 @@ private:
 int unittest_pirate_hunt_quest_calls();
 Unit *unittest_pirate_hunt_quest_last();
 void unittest_reset_pirate_hunt_quest_calls();
+
+/// Test-only hook for unittest/world.cpp: the next Game::NewGame() builds its
+/// surface level with this many cells instead of the default 2x4 fixture.
+/// One-shot: CreateWorld consumes and clears the request.
+void SetUnittestSurfaceWorldSize(int width, int height);
 
 #endif // TEST_HELPER_HPP

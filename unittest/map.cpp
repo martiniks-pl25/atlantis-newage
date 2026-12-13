@@ -13,11 +13,43 @@ void ARegionList::create_abyss_level(int level, const std::string& name) { }
 void ARegionList::create_nexus_level(int level, int xSize, int ySize, const std::string& name) { }
 
 void ARegionList::create_surface_level(int level, int xSize, int ySize, const std::string& name) {
-    // For the test world, make a very very small 2x2 world with 1 town in the plains
-    // and 1 hex of each of forest, mountains, and desert.
     MakeRegions(level, xSize, ySize);
     pRegionArrays[level]->set_name(name);
     pRegionArrays[level]->levelType = ARegionArray::LEVEL_SURFACE;
+
+    // AssignTypes walks a fixed four-entry terrain table, so it is only safe on
+    // a level of at most four hexes (the 2x4 default fixture). A larger level,
+    // requested through UnitTestHelper::set_surface_world_size, starts as plain
+    // land with a unique name, sane zeroed economy fields and the dummy object
+    // every region must have; the requesting test shapes terrain, names and
+    // settlements.
+    if (xSize * ySize / 2 > 4) {
+        ARegionArray *arr = pRegionArrays[level];
+        for (int x = 0; x < arr->x; x++) {
+            for (int y = 0; y < arr->y; y++) {
+                ARegion *reg = arr->GetRegion(x, y);
+                if (!reg) continue;
+                reg->type           = R_PLAIN;
+                reg->race           = TerrainDefs[R_PLAIN].races[0];
+                reg->population     = 0;
+                reg->basepopulation = 0;
+                reg->wages          = 0;
+                reg->maxwages       = 0;
+                reg->wealth         = 0;
+                reg->elevation      = 0;
+                reg->humidity       = 0;
+                reg->temperature    = 0;
+                reg->vegetation     = 0;
+                reg->culture        = 0;
+                reg->set_name("Test Region " + std::to_string(reg->num));
+                reg->objects.push_back(new Object(reg));
+            }
+        }
+        return;
+    }
+
+    // For the test world, make a very very small 2x4 world with 1 town in the plains
+    // and 1 hex of each of forest, mountains, and desert.
     AssignTypes(pRegionArrays[level]);
     FinalSetup(pRegionArrays[level]);
 }

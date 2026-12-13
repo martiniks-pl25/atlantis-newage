@@ -97,6 +97,10 @@ ARegion *UnitTestHelper::get_region(int x, int y, int z) {
     return level->GetRegion(x, y);
 }
 
+void UnitTestHelper::set_surface_world_size(int width, int height) {
+    SetUnittestSurfaceWorldSize(width, height);
+}
+
 int UnitTestHelper::connected_distance(ARegion *reg1, ARegion *reg2, int penalty, int max) {
     return game.regions.get_connected_distance(reg1, reg2, penalty, max);
 }

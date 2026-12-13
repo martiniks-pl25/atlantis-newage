@@ -520,6 +520,64 @@ ut::suite<"JSON Report"> json_report_suite = []
     expect(json_unit_report["orders"][2] == endturn_order);
   };
 
+  // Regression: the order writer used to pop an empty stack when a TURN block
+  // closed more blocks than it opened, then dereference a null JSON value
+  // (nlohmann invalid_iterator.214) while building the faction report.
+  "Unit json orders tolerate an unmatched closing block"_test = []
+  {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    helper.setup_reports();
+
+    Faction *faction = helper.create_faction("Test Faction");
+    Unit *leader = helper.get_first_unit(faction);
+    Unit *second = helper.create_unit(faction, leader->object->region);
+
+    stringstream ss;
+    ss << "#atlantis " << faction->num << "\n";
+
+    // Valid nesting: the FORM block inside the TURN block stays nested.
+    ss << "unit " << leader->num << "\n";
+    ss << "@work\n";
+    ss << "turn\n";
+    ss << "  form 1\n";
+    ss << "    buy 1 lead\n";
+    ss << "  end\n";
+    ss << "endturn\n";
+
+    helper.parse_orders(faction->num, ss);
+
+    json valid_report;
+    leader->build_json_report(valid_report, -1, 1, 1, 1, AttitudeType::ALLY, 1);
+
+    auto valid_orders = valid_report["orders"];
+    expect(valid_orders.size() == 3_ul) << "work, wrapped turn block, endturn";
+    expect(valid_orders[0] == json{{"order", "@work"}});
+    expect(valid_orders[1]["order"] == "TURN");
+    auto turn_nested = valid_orders[1]["nested"];
+    expect(turn_nested.size() == 2_ul);
+    expect(turn_nested[0]["order"] == "form 1");
+    expect(turn_nested[0]["nested"].size() == 1_ul);
+    expect(turn_nested[0]["nested"][0] == json{{"order", "buy 1 lead"}});
+    expect(turn_nested[1] == json{{"order", "end"}});
+    expect(valid_orders[2] == json{{"order", "ENDTURN"}});
+
+    // An unmatched closer must be reported without throwing: it stays an
+    // ordinary order at the current level.
+    second->oldorders = {"END", "ENDTURN", "@work"};
+
+    json trigger_report;
+    second->build_json_report(trigger_report, -1, 1, 1, 1, AttitudeType::ALLY, 1);
+
+    auto trigger_orders = trigger_report["orders"];
+    expect(trigger_orders.is_array());
+    expect(trigger_orders.size() == 3_ul);
+    expect(trigger_orders[0] == json{{"order", "END"}});
+    expect(trigger_orders[1] == json{{"order", "ENDTURN"}});
+    expect(trigger_orders[2] == json{{"order", "@work"}});
+  };
+
   "Monster spoil tiers name the loot tiers of a spoiltype mask"_test = []
   {
     UnitTestHelper helper;

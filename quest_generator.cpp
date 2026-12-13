@@ -14,9 +14,16 @@
 #include "dungeon.h"
 #include "rng.hpp"
 #include <algorithm>
+#include <array>
+#include <climits>
+#include <cstddef>
+#include <map>
 #include <queue>
 #include <set>
+#include <string>
 #include <unordered_map>
+#include <utility>
+#include <vector>
 
 using namespace std;
 
@@ -83,6 +90,19 @@ static bool is_water_region(ARegion *r) {
     return TerrainDefs[r->type].similar_type == R_OCEAN || r->type == R_LAKE;
 }
 
+/**
+ * @brief Settlement tier index for the quest board.
+ * @param city Settlement region; a region without a town counts as a village.
+ * @return 0 = Village, 1 = Town, 2 = City (index into QuestGenerationRules::tier).
+ */
+static int quest_tier(ARegion *city) {
+    if (!city || !city->town) return TOWN_VILLAGE;
+    const int tier = city->town->TownType();
+    if (tier < TOWN_VILLAGE) return TOWN_VILLAGE;
+    if (tier >= NTOWNS) return TOWN_CITY;
+    return tier;
+}
+
 // Returns true if unit_num is already the target of an active kill quest.
 static bool is_active_kill_target(int unit_num) {
     for (const auto& q : quests) {
@@ -90,6 +110,26 @@ static bool is_active_kill_target(int unit_num) {
              q->subtype == Quest::LOCAL_LAIR_CLEAR ||
              q->subtype == Quest::GLOBAL_BOSS_HUNT) &&
             q->target == unit_num) return true;
+    }
+    return false;
+}
+
+/**
+ * @brief True when an active infrastructure quest already asks for this object.
+ *
+ * A build target is identified by its region and object type; a road direction
+ * is encoded in the object type, so two mayors can ask for different directions
+ * in the same hex but never for the same segment. The starter Town Hall bounty
+ * is standalone and does not take part: it has its own one-per-settlement rule.
+ *
+ * @param regionnum Region where the object must rise.
+ * @param building  ObjectDefs index the quest asks for.
+ */
+static bool has_active_build_target(int regionnum, int building) {
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL) continue;
+        if (Quest::category_of(q->subtype) != Quest::CATEGORY_INFRASTRUCTURE) continue;
+        if (q->regionnum == regionnum && q->building == building) return true;
     }
     return false;
 }
@@ -102,6 +142,274 @@ static int best_hunt_tokens(Unit *u) {
             best = ht.tokens;
     }
     return best;
+}
+
+// ---------------------------------------------------------------------------
+// Board bookkeeping — active quests of one mayor, by category.
+// ---------------------------------------------------------------------------
+
+/**
+ * @brief Active ordinary board of one mayor, indexed by category.
+ *
+ * Every category goes through the same quota logic; the dungeon counter is
+ * tracked separately because it is a hard subset of combat.
+ */
+struct BoardUsage {
+    int active  = 0; ///< ordinary local quests; the starter Town Hall quest is excluded
+    int dungeon = 0; ///< dungeon subset of the combat category
+    std::array<int, Quest::NCATEGORIES> by_category = {}; ///< active quests per category
+
+    /// Active quests in one category.
+    int category(const Quest::Category cat) const { return by_category[cat]; }
+
+    /// Records one more active quest in @p cat.
+    void count(const Quest::Category cat, const bool is_dungeon = false) {
+        active++;
+        by_category[cat]++;
+        if (is_dungeon) dungeon++;
+    }
+};
+
+/**
+ * @brief Counts the ordinary quests a mayor currently has on his board.
+ * @param mayor_num Issuing mayor's unit number.
+ * @note The starter LOCAL_BUILD_TOWN_HALL quest is standalone and never counted;
+ *       global bounties are SCOPE_GLOBAL and skipped by the scope check.
+ */
+static BoardUsage board_usage(int mayor_num) {
+    BoardUsage usage;
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        if (q->subtype == Quest::LOCAL_BUILD_TOWN_HALL) continue;
+        const Quest::Category cat = Quest::category_of(q->subtype);
+        if (cat == Quest::CATEGORY_STANDALONE) continue;
+        const bool is_dungeon =
+            q->subtype == Quest::LOCAL_LAIR_CLEAR && q->building < 0;
+        usage.count(cat, is_dungeon);
+    }
+    return usage;
+}
+
+// Active infrastructure quests of one subtype (used to spread watchtower and inn).
+static int active_infra_of_subtype(int mayor_num, int subtype) {
+    int count = 0;
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        if (q->subtype == subtype) count++;
+    }
+    return count;
+}
+
+// Active water quests of one mayor. At most one is allowed at a time.
+static int active_ocean_quests(Game& game, int mayor_num) {
+    int count = 0;
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        ARegion *r = game.regions.GetRegion(q->regionnum);
+        if (r && is_water_region(r)) count++;
+    }
+    return count;
+}
+
+// ---------------------------------------------------------------------------
+// Infrastructure groups — one weighted draw over roads, tower/inn and the
+// structure builds. The group order and the default weights follow
+// docs/QUEST_IDEAS_AND_PLAYER_ACTIVITY.md section 9.9; the weights themselves
+// live in RulesetConfig quests.generation.infra_group_weights.
+// ---------------------------------------------------------------------------
+
+enum InfraGroup {
+    INFRA_ROADS = 0,   ///< road segment toward a neighbouring settlement
+    INFRA_TOWER_INN,   ///< watchtower or inn in a domain region lacking one
+    INFRA_PRODUCTION,  ///< farm, ranch, mine, quarry, timber yard, trapping hut
+    INFRA_MOUNTS,      ///< stables, oasis
+    INFRA_SPECIAL,     ///< temple, caravanserai
+    NINFRA_GROUPS
+};
+
+/// One building a LOCAL_BUILD_STRUCTURE quest may ask for, and its draw group.
+struct StructureRule {
+    int building;  ///< ObjectDefs index
+    int group;     ///< InfraGroup of the weighted draw
+};
+
+/// The ten structures a build quest may ask for. Adding a building here is all
+/// the generator needs: the resource check and the naming come from ObjectDefs.
+static constexpr StructureRule structure_rules[] = {
+    { O_FARM,         INFRA_PRODUCTION },
+    { O_RANCH,        INFRA_PRODUCTION },
+    { O_MINE,         INFRA_PRODUCTION },
+    { O_QUARRY,       INFRA_PRODUCTION },
+    { O_TIMBERYARD,   INFRA_PRODUCTION },
+    { O_TRAPPINGHUT,  INFRA_PRODUCTION },
+    { O_STABLE,       INFRA_MOUNTS },
+    { O_OASIS,        INFRA_MOUNTS },
+    { O_TEMPLE,       INFRA_SPECIAL },
+    { O_CARAVANSERAI, INFRA_SPECIAL },
+};
+
+static_assert(QuestGenerationRules{}.infra_group_weights.size() == static_cast<size_t>(NINFRA_GROUPS),
+              "infra_group_weights needs one weight per infrastructure group");
+
+/// Draw group of a structure building; the production group when it is not listed.
+static int structure_group_of(int building) {
+    for (const StructureRule& rule : structure_rules)
+        if (rule.building == building) return rule.group;
+    return INFRA_PRODUCTION;
+}
+
+/// True when the region already holds an object of this type, finished or not.
+static bool has_object_of_type(ARegion *r, int type) {
+    for (const auto o : r->objects)
+        if (o->type == type) return true;
+    return false;
+}
+
+/// Number of active LOCAL_BUILD_STRUCTURE quests of one mayor for one building type.
+static int active_structure_of_building(int mayor_num, int building) {
+    int count = 0;
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        if (q->subtype != Quest::LOCAL_BUILD_STRUCTURE) continue;
+        if (q->building == building) count++;
+    }
+    return count;
+}
+
+/// True when the mayor already asks for a structure in this region (fresh-hex rule).
+static bool has_active_structure_in_region(int mayor_num, int regionnum) {
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        if (q->subtype != Quest::LOCAL_BUILD_STRUCTURE) continue;
+        if (q->regionnum == regionnum) return true;
+    }
+    return false;
+}
+
+// ---------------------------------------------------------------------------
+// Closest-mayor arbitration — one target belongs to one mayor.
+// ---------------------------------------------------------------------------
+
+/// One quest candidate offered by a mayor (see collect_quest_candidates).
+struct QuestCandidate {
+    Quest::Subtype  subtype;
+    ARegion        *region;              // issuer region (surface for dungeons; city for roads)
+    Unit           *target     = nullptr; // unit to kill (nullptr for build quests)
+    int             tokens;
+    int             lair_type      = -1; // kill: lair object type or dungeon type index
+                                         // build: object type (a road, O_TOWER, O_INN or a structure)
+    int             target_region  = -1; // region num where target lives or the site rises
+    int             dungeon_expires =  0; // dungeon quests: turn the entrance is sealed on DYING
+    bool            is_ocean       = false; // candidate is in a water region
+    bool            is_dungeon     = false; // true for LOCAL_LAIR_CLEAR pointing at a dungeon boss
+    std::string     dest_name;             // LOCAL_BUILD_ROAD: destination settlement name
+};
+
+/**
+ * @brief Identity of a target that only one mayor may post.
+ *
+ * Kill targets are unique by unit number, which also covers dungeon bosses.
+ * Build targets are unique by region and object type; a road type encodes the
+ * direction, so two mayors may ask for different directions in one hex but
+ * never for the same segment. The kind field keeps a unit number from being
+ * confused with an ObjectDefs index.
+ */
+struct QuestTargetKey {
+    int region = -1; ///< region holding the kill target or the building site
+    int kind   = 0;  ///< 0 = kill (value is a unit num), 1 = build (value is an object type)
+    int value  = -1; ///< unit number or object type
+
+    bool operator<(const QuestTargetKey& other) const {
+        if (region != other.region) return region < other.region;
+        if (kind   != other.kind)   return kind   < other.kind;
+        return value < other.value;
+    }
+};
+
+/// Target identity of one candidate.
+static QuestTargetKey target_key(const QuestCandidate& c) {
+    if (c.target) return { c.target_region, 0, c.target->num };
+    return { c.target_region, 1, c.lair_type };
+}
+
+/// One mayor taking part in a generation pass.
+struct QuestMayorEntry {
+    ARegion *city       = nullptr;
+    Unit    *mayor      = nullptr;
+    int      tier       = TOWN_VILLAGE; ///< settlement tier at the end of this turn
+    BoardUsage usage;
+    bool     eligible   = false;        ///< may issue this pass (key held, board has room)
+    set<int> domain;
+    unordered_map<int,int> dist;        ///< city -> region distance, same map level
+    vector<QuestCandidate> pool;        ///< candidates this mayor can actually post
+
+    // Per-turn booking shared by the fill pass and the handoff waves, so the same
+    // quotas bound all of them: no second set of counters, nothing re-read.
+    int new_this_run = 0;                                     ///< ordinary quests issued this turn
+    std::array<int, Quest::NCATEGORIES> new_by_category = {}; ///< this turn, per category
+    int new_dungeons = 0;                                     ///< dungeon bounties issued this turn
+    int ocean_active = 0;                                     ///< active water bounties
+};
+
+/// One mayor's offer of one unique target.
+struct TargetOffer {
+    size_t         mayor;      ///< index into the pass's mayor vector
+    QuestCandidate candidate;  ///< that mayor's own copy (road destination differs)
+};
+
+/// Every proposer of one target, closest first; the first is also the arbitrator's owner.
+struct TargetProposal {
+    std::vector<TargetOffer> offers;
+};
+
+/**
+ * @brief Leaves every contested target with the closest eligible proposer.
+ *
+ * Candidates are compared per target, not per hex: a mayor whose combat board
+ * is full loses a monster in a shared region but still competes for a building
+ * site there. Eligibility is already reflected in the pools — a target the
+ * mayor cannot accept was filtered out by capacity — so only actual proposers
+ * take part. The winner is the smallest BFS distance from the proposer's city
+ * to the target region; ties go to the lower city region number. Both rules
+ * are deterministic and independent of the order in which mayors are visited.
+ *
+ * The pass also removes duplicate identities inside a single pool, so one
+ * physical target can never carry two bounties.
+ *
+ * @param mayors Mayors taking part in the pass; their pools are pruned in place.
+ */
+static void arbitrate_targets(vector<QuestMayorEntry>& mayors) {
+    map<QuestTargetKey, pair<int,int>> winners;  // target -> {distance, city region num}
+
+    const auto distance_to = [](const QuestMayorEntry& e, const int region) {
+        const auto it = e.dist.find(region);
+        return it == e.dist.end() ? INT_MAX : it->second;
+    };
+
+    for (const auto& e : mayors) {
+        if (!e.eligible) continue;
+        for (const auto& c : e.pool) {
+            const QuestTargetKey key = target_key(c);
+            const pair<int,int> contender{ distance_to(e, c.target_region), e.city->num };
+            auto [it, inserted] = winners.try_emplace(key, contender);
+            if (!inserted && contender < it->second) it->second = contender;
+        }
+    }
+
+    for (auto& e : mayors) {
+        if (!e.eligible) continue;
+        set<QuestTargetKey> seen;
+        vector<QuestCandidate> kept;
+        kept.reserve(e.pool.size());
+        for (auto& c : e.pool) {
+            const QuestTargetKey key = target_key(c);
+            if (!seen.insert(key).second) continue;   // duplicate inside one pool
+            const auto it = winners.find(key);
+            if (it == winners.end() || it->second.second != e.city->num) continue;
+            kept.push_back(std::move(c));
+        }
+        e.pool = std::move(kept);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -129,8 +437,8 @@ void Game::UpdateQuestAwareness() {
 
 // ---------------------------------------------------------------------------
 // ComputeMayorDomain — adaptive BFS radius, see plan §4.18.
-// Starts at depth 2; expands to quests.generation.domain_max_depth while the land
-// count is below quests.generation.domain_min_land.
+// Starts at quests.generation.start_depth and expands to the settlement tier's
+// domain_max_depth while the land count is below the tier's domain_min_land.
 // ---------------------------------------------------------------------------
 
 // Collect all unique region->name values reachable from city within `depth` hops
@@ -158,17 +466,31 @@ static void collect_names_bfs(ARegion *city, int mayor_level, int depth,
     }
 }
 
+/**
+ * @brief Region set a mayor can post quests in.
+ *
+ * The domain keeps whole named provinces reachable within the tier's radius:
+ * a settlement shares its name with the surrounding area, so the domain covers
+ * the full cultural territory rather than a ragged circle. The radius grows
+ * one step at a time, from the shared starting depth up to the tier maximum,
+ * until the domain holds enough land. Water hexes are capped separately and
+ * kept closest-first.
+ *
+ * @param city Mayor's settlement (its tier selects the limits).
+ * @return Region numbers on the mayor's own map level.
+ * @note The tier is read from the current settlement state; existing quests are
+ *       never rewritten when a settlement grows and changes tier.
+ */
 set<int> Game::ComputeMayorDomain(ARegion *city) {
     const QuestGenerationRules& gen = ruleset_config().quests.generation;
+    const QuestTierRules& tier = gen.tier[quest_tier(city)];
     int mayor_level = city->level->levelType;
 
     set<int>       domain;
     vector<ARegion*> water_cands;
     int            land_count = 0;
-    int            depth_used = 2;
 
-    for (int depth = 2; depth <= gen.domain_max_depth; depth++) {
-        depth_used = depth;
+    for (int depth = gen.start_depth; depth <= tier.domain_max_depth; depth++) {
         domain.clear();
         water_cands.clear();
         land_count = 0;
@@ -185,15 +507,11 @@ set<int> Game::ComputeMayorDomain(ARegion *city) {
             land_count++;
         }
 
-        if (land_count >= gen.domain_min_land) break;
+        if (land_count >= tier.domain_min_land) break;
         // Too few land regions — expand and try again.
-        logger::write("[quest] domain depth " + to_string(depth) +
-                      " gives only " + to_string(land_count) +
-                      " land hexes for " + city->short_print() +
-                      " — expanding radius");
     }
 
-    // Water cap — keep the closest quests.generation.domain_water_limit hexes by BFS distance.
+    // Water cap — keep the closest domain_water_limit hexes by BFS distance.
     if (!water_cands.empty()) {
         auto dist = region_bfs_dist(city);
         sort(water_cands.begin(), water_cands.end(),
@@ -202,16 +520,11 @@ set<int> Game::ComputeMayorDomain(ARegion *city) {
             });
         int taken = 0;
         for (auto *wr : water_cands) {
-            if (taken >= gen.domain_water_limit) break;
+            if (taken >= tier.domain_water_limit) break;
             domain.insert(wr->num);
             taken++;
         }
     }
-
-    logger::write("[quest] domain for " + city->short_print() +
-                  ": depth=" + to_string(depth_used) +
-                  " land=" + to_string(land_count) +
-                  " total=" + to_string(domain.size()) + " hexes");
 
     return domain;
 }
@@ -252,10 +565,15 @@ static bool has_living_mayor(const ARegion *r, int mayor_num) {
  * Only the quests are erased. Faction quest_debts are never touched: the debt is
  * owed per region and a later mayor of the same hall honours it.
  *
+ * The per-quest removal lines are gone: the turn's single [quest] summary line
+ * (LogLocalQuestSummary) reports these counts instead.
+ *
+ * @return How many quests were removed for each reason this sweep.
  * @note Quests without an issuer unit (issuer_unit < 0) are left to the TTL rule.
- * @see QUEST_SYSTEM_ALGORITHM.md section 11
+ * @see QUEST_SYSTEM_ALGORITHM.md section 11, Game::LogLocalQuestSummary
  */
-void Game::ExpireLocalQuests() {
+Game::LocalQuestSweep Game::ExpireLocalQuests() {
+    LocalQuestSweep sweep;
     int turn = TurnNumber();
     // The issuer's region, or nullptr when the recorded number is out of range.
     const auto issuer_region_of = [this](const Quest& q) -> ARegion * {
@@ -276,17 +594,55 @@ void Game::ExpireLocalQuests() {
             to_erase.emplace_back(q, true);
     }
     for (auto& [q, orphaned] : to_erase) {
-        ARegion *r = issuer_region_of(*q);
-        string rname = r ? r->short_print() : "region#" + to_string(q->issuer_region);
-        logger::write("[quest] " + string(orphaned ? "drop orphaned" : "expire") +
-                      " quest #" + to_string(q->num) +
-                      " subtype=" + to_string(q->subtype) +
-                      " target=" + to_string(q->target) +
-                      " region=" + rname +
-                      (orphaned ? " (issuer mayor gone)"
-                                : " (TTL=" + to_string(turn - q->created_turn) + " turns)"));
+        if (orphaned) sweep.orphaned++;
+        else          sweep.expired++;
         quests.erase_with_cleanup(q, &factions);
     }
+    return sweep;
+}
+
+/**
+ * @brief Writes the one aggregate [quest] line for this turn.
+ *
+ * New quests are counted from `created_turn`, which every creation path stamps
+ * (fill pass, starter Town Hall pass and the handoff waves), so nothing has to
+ * be accumulated across calls and no counter is kept between turns. Dungeon
+ * bounties, a subset of LOCAL_LAIR_CLEAR, are reported apart from lairs. The
+ * sweep counts come from this turn's ExpireLocalQuests result; `active` is the
+ * LOCAL board as it stands after the starter pass.
+ *
+ * @param sweep Counts returned by the turn's ExpireLocalQuests call.
+ * @param turn  Current turn number.
+ */
+void Game::LogLocalQuestSummary(const LocalQuestSweep& sweep, int turn) const {
+    int new_by_subtype[Quest::LOCAL_BUILD_STRUCTURE + 1] = {};
+    int new_dungeons = 0;
+    int active = 0;
+    for (const auto& q : quests) {
+        if (q->scope != Quest::SCOPE_LOCAL) continue;
+        active++;
+        if (q->created_turn != turn) continue;
+        if (q->subtype >= 0 && q->subtype <= Quest::LOCAL_BUILD_STRUCTURE)
+            new_by_subtype[q->subtype]++;
+        if (q->subtype == Quest::LOCAL_LAIR_CLEAR && q->building < 0)
+            new_dungeons++;
+    }
+    // Dungeons are a subset of LOCAL_LAIR_CLEAR; report them apart from lairs.
+    const int new_lairs =
+        new_by_subtype[Quest::LOCAL_LAIR_CLEAR] - new_dungeons;
+
+    logger::write("[quest] turn=" + to_string(turn) +
+                  " new[hunt=" + to_string(new_by_subtype[Quest::LOCAL_HUNT]) +
+                  " lair=" + to_string(new_lairs) +
+                  " dungeon=" + to_string(new_dungeons) +
+                  " road=" + to_string(new_by_subtype[Quest::LOCAL_BUILD_ROAD]) +
+                  " tower=" + to_string(new_by_subtype[Quest::LOCAL_BUILD_TOWER]) +
+                  " inn=" + to_string(new_by_subtype[Quest::LOCAL_BUILD_INN]) +
+                  " structure=" + to_string(new_by_subtype[Quest::LOCAL_BUILD_STRUCTURE]) +
+                  " hall=" + to_string(new_by_subtype[Quest::LOCAL_BUILD_TOWN_HALL]) + "]" +
+                  " expired=" + to_string(sweep.expired) +
+                  " orphaned=" + to_string(sweep.orphaned) +
+                  " active=" + to_string(active));
 }
 
 // ---------------------------------------------------------------------------
@@ -307,11 +663,12 @@ constexpr int TOWN_HALL_QUEST_TOKENS = 1;
  * stands outdoors in that case, so the normal city-key (I_CORNUCOPIA) gate of
  * the regular quest board does not apply: this quest is issued without it.
  *
- * The quest is standalone — it does not count against
- * quests.generation.per_mayor — and has no TTL (expires_turn == 0). It persists
- * while the hall is under construction, is paid exactly once to the builder who
- * finishes it, and is otherwise removed by the orphan sweep when the issuing
- * mayor dies. A fully demolished hall therefore allows a fresh quest next turn.
+ * The quest is standalone — it does not count against the board's active cap,
+ * category quotas or the per-turn limit — and has no TTL (expires_turn == 0).
+ * It persists while the hall is under construction, is paid exactly once to the
+ * builder who finishes it, and is otherwise removed by the orphan sweep when the
+ * issuing mayor dies. A fully demolished hall therefore allows a fresh quest
+ * next turn.
  *
  * @param city  Settlement region the quest belongs to (must have a town).
  * @param mayor Living U_MAYOR standing in @p city.
@@ -352,33 +709,11 @@ void Game::GenerateTownHallQuestForMayor(ARegion *city, Unit *mayor) {
     q->building      = O_TOWN_HALL;
     q->regionname    = city->town->name;
     quests.push_back(q);
-
-    logger::write("[quest] created #" + to_string(q->num) +
-                  " LOCAL_BUILD_TOWN_HALL tokens=" + to_string(q->tokens) +
-                  " in " + city->short_print());
 }
 
 // ---------------------------------------------------------------------------
-// GenerateLocalQuestsForMayor — fill up to quests.generation.per_mayor.
-// Picks candidates from wandering monsters (LOCAL_HUNT), simple lairs
-// (LOCAL_LAIR_CLEAR), and dungeon entrances (LOCAL_LAIR_CLEAR).
-// Adding new quest subtypes: add a new candidate-collection block below and
-// a matching completion hook elsewhere.
+// GenerateLocalQuestsForMayor — fill the ordinary board of one mayor.
 // ---------------------------------------------------------------------------
-
-struct QuestCandidate {
-    Quest::Subtype  subtype;
-    ARegion        *region;              // issuer region (surface for dungeons; city for roads)
-    Unit           *target     = nullptr; // unit to kill (nullptr for road quests)
-    int             tokens;
-    int             lair_type      = -1; // kill: lair object type or dungeon type index
-                                         // road: road object type (O_ROADN etc.)
-    int             target_region  = -1; // region num where target lives or road leads
-    int             dungeon_expires =  0; // for dungeon quests: full dungeon lifetime end turn
-    bool            is_ocean       = false; // candidate is in a water region
-    bool            is_dungeon     = false; // true for LOCAL_LAIR_CLEAR pointing at a dungeon boss
-    std::string     dest_name;             // LOCAL_BUILD_ROAD: destination settlement name
-};
 
 // Returns the race item with the highest token value in the unit, or -1.
 static int best_hunt_tokens_race(Unit *u) {
@@ -393,51 +728,38 @@ static int best_hunt_tokens_race(Unit *u) {
     return best_race;
 }
 
-// True for LOCAL_LAIR_CLEAR quests pointing at a dungeon boss.
-static bool is_dungeon_slot_quest(const Quest& q) {
-    // Dungeon quests store -(DungeonType index + 1) in building (always < 0).
-    // Lair quests store ObjectDefs index (always >= 0).
-    return q.subtype == Quest::LOCAL_LAIR_CLEAR && q.building < 0;
+// Removes and returns a random element among the given indices of the pool.
+static QuestCandidate take_candidate(vector<QuestCandidate>& pool,
+                                     const vector<size_t>& indices) {
+    const size_t which = indices[rng::get_random(static_cast<int>(indices.size()))];
+    QuestCandidate c = pool[which];
+    pool.erase(pool.begin() + static_cast<std::ptrdiff_t>(which));
+    return c;
 }
 
-void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
-    const QuestGenerationRules& gen = ruleset_config().quests.generation;
-    // Only an invested mayor speaks for the town. The cornucopia is his seal of
-    // office, handed over by AdjustCityMon the turn after he takes the hall, so a
-    // mayor who has just replaced a killed predecessor issues nothing until the
-    // town has formally installed him.
-    if (mayor->items.GetNum(I_CORNUCOPIA) == 0) return;
-
-    // Count active LOCAL quests per slot type for this mayor.
-    int active = 0, dungeon_active = 0, hunt_active = 0, infra_active = 0;
-    for (const auto& q : quests) {
-        if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor->num) continue;
-        // The starter Town Hall quest is standalone: it never consumes a slot on
-        // the ordinary board, even while it lingers after the hall is built.
-        if (q->subtype == Quest::LOCAL_BUILD_TOWN_HALL) continue;
-        active++;
-        if (q->subtype == Quest::LOCAL_BUILD_ROAD ||
-            q->subtype == Quest::LOCAL_BUILD_TOWER ||
-            q->subtype == Quest::LOCAL_BUILD_INN)
-            infra_active++;
-        else if (is_dungeon_slot_quest(*q))
-            dungeon_active++;
-        else
-            hunt_active++;  // LOCAL_HUNT or non-dungeon LOCAL_LAIR_CLEAR
-    }
-    if (active >= gen.per_mayor) return;
-
-    set<int> domain = ComputeMayorDomain(city);
-
-    // --- Collect all valid candidates from the domain ---
-    // LOCAL_HUNT: monfaction units in O_DUMMY (wandering).
-    // LOCAL_LAIR_CLEAR: monfaction units in any other non-dungeon object
-    //   (lairs, fleet objects, ocean caves, etc.) — best unit per object.
-    // Dungeon quests: handled separately below.
+/**
+ * @brief Collects every candidate the mayor's domain can offer.
+ *
+ * One pass over the domain gathers wandering monsters (LOCAL_HUNT), ordinary
+ * lairs and dungeon bosses (LOCAL_LAIR_CLEAR), then the separate road, tower,
+ * inn and structure-build searches. A candidate is dropped when an active quest
+ * already targets it: kill targets are unique by unit number, build targets by
+ * region and object type. Contests between mayors are resolved later, per
+ * actual target, by arbitrate_targets().
+ *
+ * @param game   Game holding the regions and dungeon list.
+ * @param city   Mayor's settlement.
+ * @param domain Regions the mayor may draw from.
+ * @param gen    Quest generation settings.
+ * @return Candidate pool in deterministic collection order.
+ */
+static vector<QuestCandidate> collect_quest_candidates(Game& game, ARegion *city,
+                                                       const set<int>& domain,
+                                                       const QuestGenerationRules& gen) {
     vector<QuestCandidate> pool;
 
     for (int rnum : domain) {
-        ARegion *r = regions.GetRegion(rnum);
+        ARegion *r = game.regions.GetRegion(rnum);
         if (!r) continue;
         bool r_is_water = is_water_region(r);
 
@@ -447,7 +769,7 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
             if (o->type == O_DUMMY) {
                 // Wandering monsters — each unit is a separate candidate.
                 for (const auto u : o->units) {
-                    if (u->faction->num != monfaction || u->GetSoldiers() == 0) continue;
+                    if (u->faction->num != game.monfaction || u->GetSoldiers() == 0) continue;
                     if (is_active_kill_target(u->num)) continue;
                     int tok = best_hunt_tokens(u);
                     if (tok > 0)
@@ -462,7 +784,7 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
                 Unit *best_unit = nullptr;
                 int   best_tok  = 0;
                 for (const auto u : o->units) {
-                    if (u->faction->num != monfaction || u->GetSoldiers() == 0) continue;
+                    if (u->faction->num != game.monfaction || u->GetSoldiers() == 0) continue;
                     if (is_active_kill_target(u->num)) continue;
                     int tok = best_hunt_tokens(u);
                     if (tok > best_tok) { best_tok = tok; best_unit = u; }
@@ -477,13 +799,13 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
         for (const auto o : r->objects) {
             if (o->type != O_DUNGEON_ENTRANCE || o->incomplete > 0) continue;
 
-            for (const auto& d : activeDungeons) {
+            for (const auto& d : game.activeDungeons) {
                 if (d.entrance_object_num != o->num) continue;
                 if (d.surface_region_num  != r->num)  continue;
 
                 const auto& td = DungeonTypeDefs[(int)d.type];
-                int turns_to_close = (d.spawn_turn + td.max_lifetime_turns) - TurnNumber();
-                if (turns_to_close < 6) break;
+                int turns_to_close = (d.spawn_turn + td.max_lifetime_turns) - game.TurnNumber();
+                if (turns_to_close < gen.dungeon_min_turns_left) break;
 
                 int dtok = 0;
                 for (const auto& lt : lair_targets) {
@@ -496,7 +818,7 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
 
                 Unit *boss = nullptr;
                 for (int dn : d.room_nums) {
-                    ARegion *dr = regions.GetRegion(dn);
+                    ARegion *dr = game.regions.GetRegion(dn);
                     if (!dr) continue;
                     for (const auto dobj : dr->objects) {
                         for (const auto du : dobj->units) {
@@ -510,7 +832,9 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
                     if (boss) break;
                 }
                 if (boss) {
-                    int dungeon_expires = d.spawn_turn + td.max_lifetime_turns + td.dying_turns;
+                    // The entrance is sealed and deleted when the dungeon enters
+                    // DYING, so a new bounty cannot outlive its target.
+                    int dungeon_expires = d.spawn_turn + td.max_lifetime_turns;
                     // Encode dungeon type as -(type+1) to distinguish from ObjectDefs indices.
                     pool.push_back({ Quest::LOCAL_LAIR_CLEAR, city, boss, dtok,
                                      -(static_cast<int>(d.type) + 1), r->num, dungeon_expires,
@@ -531,14 +855,19 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
         int mayor_level = city->level->levelType;
         auto bfs = bfs_with_first_dir(city, mayor_level, gen.road_search_max);
 
-        // Collect (dist, settlement) pairs, nearest first.
+        // Collect (dist, settlement) pairs, nearest first; region number breaks
+        // distance ties so the collection order is reproducible across runs.
         vector<pair<int, ARegion *>> settlement_cands;
         for (auto& [rnum, entry] : bfs) {
             if (entry.dist < gen.road_search_min) continue;
-            ARegion *r = regions.GetRegion(rnum);
+            ARegion *r = game.regions.GetRegion(rnum);
             if (r && r->town) settlement_cands.push_back({entry.dist, r});
         }
-        sort(settlement_cands.begin(), settlement_cands.end());
+        sort(settlement_cands.begin(), settlement_cands.end(),
+             [](const pair<int, ARegion *>& a, const pair<int, ARegion *>& b) {
+                 if (a.first != b.first) return a.first < b.first;
+                 return a.second->num < b.second->num;
+             });
 
         set<int> dirs_proposed;  // one quest per outgoing direction from city
         for (auto& [dist, dest] : settlement_cands) {
@@ -553,7 +882,7 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
                 while (cur_num != city->num) {
                     auto it = bfs.find(cur_num);
                     if (it == bfs.end() || it->second.parent_num < 0) break;
-                    ARegion *cr = regions.GetRegion(cur_num);
+                    ARegion *cr = game.regions.GetRegion(cur_num);
                     path.push_back({cr, it->second.dir_from_parent});
                     cur_num = it->second.parent_num;
                 }
@@ -587,9 +916,12 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
             }
             if (build_d < 0) continue;  // road fully built to this settlement
 
+            int road_type = build_r->GetRoadDirection(build_d);
+            // One quest per segment: region plus direction (encoded in the type).
+            if (has_active_build_target(build_r->num, road_type)) continue;
+
             dirs_proposed.insert(first_dir);
             std::string dname = dest->town ? dest->town->name : dest->name;
-            int road_type = build_r->GetRoadDirection(build_d);
             QuestCandidate cand;
             cand.subtype       = Quest::LOCAL_BUILD_ROAD;
             cand.region        = city;
@@ -605,8 +937,9 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
     // LOCAL_BUILD_TOWER candidates — land regions in domain without any tower (O_TOWER or O_MTOWER),
     // complete or incomplete. One candidate per eligible region.
     for (int rnum : domain) {
-        ARegion *r = regions.GetRegion(rnum);
+        ARegion *r = game.regions.GetRegion(rnum);
         if (!r || is_water_region(r)) continue;
+        if (has_active_build_target(rnum, O_TOWER)) continue;
         bool has_tower = false;
         for (const auto o : r->objects) {
             if (o->type == O_TOWER || o->type == O_MTOWER) { has_tower = true; break; }
@@ -621,8 +954,9 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
     // BUILD is forbidden in ocean and inns are not allowed in lakes.
     // One candidate per eligible region.
     for (int rnum : domain) {
-        ARegion *r = regions.GetRegion(rnum);
+        ARegion *r = game.regions.GetRegion(rnum);
         if (!r || is_water_region(r)) continue;
+        if (has_active_build_target(rnum, O_INN)) continue;
         bool has_inn = false;
         for (const auto o : r->objects) {
             if (o->type == O_INN) { has_inn = true; break; }
@@ -632,180 +966,695 @@ void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
                          O_INN, rnum, 0, false, false });
     }
 
-    // Count what was found for the summary log.
-    int dbg_wander = 0, dbg_lair = 0, dbg_dungeon = 0;
+    // LOCAL_BUILD_STRUCTURE candidates — one per listed building and land region.
+    // A production building is offered only where the hex itself produces the
+    // resource it aids (ObjectDefs[building].productionAided); a settlement-only
+    // building (Caravanserai) only inside a settlement. A finished or unfinished
+    // object of the same type closes the region, and a site that already carries
+    // a bounty for the same type is never offered a second one.
     for (int rnum : domain) {
-        ARegion *dr = regions.GetRegion(rnum);
-        if (!dr) continue;
-        for (const auto o : dr->objects) {
-            if (o->type == O_DUMMY) {
-                for (const auto u : o->units)
-                    if (u->faction->num == monfaction && u->GetSoldiers() > 0) dbg_wander++;
-            } else if (o->type == O_DUNGEON_ENTRANCE && o->incomplete <= 0) {
-                dbg_dungeon++;
-            } else if (o->type != O_DUMMY && o->type > 0 && o->type < NOBJECTS) {
-                for (const auto u : o->units)
-                    if (u->faction->num == monfaction && u->GetSoldiers() > 0) dbg_lair++;
+        ARegion *r = game.regions.GetRegion(rnum);
+        if (!r || is_water_region(r)) continue;
+        for (const StructureRule& rule : structure_rules) {
+            const int building = rule.building;
+            if (ObjectDefs[building].flags & ObjectType::DISABLED) continue;
+            // BUILD itself requires an enterable object with a construction item.
+            if (!(ObjectDefs[building].flags & ObjectType::CANENTER)) continue;
+            // The item id is the construction material. I_WOOD_OR_STONE (-2) is
+            // the shared "wood or stone" pseudo-item and is valid; any other
+            // negative value means the building has no construction item.
+            const int material = ObjectDefs[building].item;
+            if (material < 0 && material != I_WOOD_OR_STONE) continue;
+            if ((ObjectDefs[building].flags & ObjectType::SETTLEMENT_ONLY) && !r->town) continue;
+            const int aided = ObjectDefs[building].productionAided;
+            if (aided >= 0 && r->produces_item(aided) <= 0) continue;
+            if (has_object_of_type(r, building)) continue;
+            if (has_active_build_target(rnum, building)) continue;
+            pool.push_back({ Quest::LOCAL_BUILD_STRUCTURE, city, nullptr,
+                             gen.structure_tokens, building, rnum, 0, false, false });
+        }
+    }
+
+    return pool;
+}
+
+/**
+ * @brief Creates one ordinary LOCAL quest from a candidate and appends it.
+ *
+ * Shared by the fill pass and the handoff pass so every quest gets its fields,
+ * TTL and dungeon-expiry clamp from one place. The candidate carries everything
+ * target-specific; the issuing mayor supplies his unit number and settlement.
+ *
+ * @param game Game owning the quest id sequence.
+ * @param e    Issuing mayor's entry (settlement and mayor pointer).
+ * @param c    Candidate to turn into a quest.
+ * @param turn Current turn, used for created_turn and the TTL base.
+ */
+static void create_local_quest(Game& game, const QuestMayorEntry& e,
+                               const QuestCandidate& c, int turn) {
+    const QuestGenerationRules& gen = ruleset_config().quests.generation;
+    ARegion *city  = e.city;
+    Unit    *mayor = e.mayor;
+
+    int ttl = gen.build_ttl;
+    if (c.subtype == Quest::LOCAL_HUNT)
+        ttl = gen.hunt_ttl;
+    else if (c.subtype == Quest::LOCAL_LAIR_CLEAR)
+        ttl = c.is_dungeon ? gen.dungeon_ttl : gen.lair_ttl;
+    else if (c.subtype == Quest::LOCAL_BUILD_STRUCTURE)
+        ttl = gen.structure_ttl;
+
+    auto q           = make_shared<Quest>();
+    q->num           = game.questseq++;
+    q->scope         = Quest::SCOPE_LOCAL;
+    q->subtype       = c.subtype;
+    q->tokens        = c.tokens;
+    q->issuer_unit   = mayor->num;
+    q->issuer_region = c.region->num;
+    q->created_turn  = turn;
+    q->building      = c.lair_type;      // road/lair type (>=0), or -(dungeon_type+1) (<0)
+    q->regionnum     = c.target_region;  // destination or region where target lives
+    q->expires_turn  = turn + ttl;
+
+    // Mayor's settlement name — used in completion event messages.
+    std::string mayor_settlement = city->town ? city->town->name : city->name;
+
+    if (c.subtype == Quest::LOCAL_BUILD_ROAD) {
+        q->target     = -1;
+        q->regionname = c.dest_name;  // destination settlement (for description)
+    } else if (c.subtype == Quest::LOCAL_BUILD_TOWER ||
+               c.subtype == Quest::LOCAL_BUILD_INN ||
+               c.subtype == Quest::LOCAL_BUILD_STRUCTURE) {
+        q->target     = -1;
+        q->regionname = mayor_settlement;  // issuer settlement (for event)
+    } else if (c.subtype == Quest::LOCAL_HUNT) {
+        q->target         = c.target->num;
+        q->target_monster = best_hunt_tokens_race(c.target);
+        q->regionname     = mayor_settlement;
+    } else {
+        // LOCAL_LAIR_CLEAR (dungeon or simple lair).
+        q->target     = c.target->num;
+        q->regionname = mayor_settlement;
+        if (c.dungeon_expires > 0)
+            q->expires_turn = min(q->expires_turn, c.dungeon_expires);
+    }
+
+    quests.push_back(q);
+}
+
+/**
+ * @brief Chooses the infrastructure group and the candidate set for the next pick.
+ *
+ * The five groups are drawn by weight (quests.generation.infra_group_weights).
+ * A group with no candidate in this pass hands its weight to the others: the
+ * roll is taken over the weights of the available groups only, so the relative
+ * shares of the rest are unchanged. Inside the chosen group the least-used type
+ * goes next — tower or inn by subtype count, a structure by building-type count —
+ * and equal counts are broken randomly rather than by list position.
+ *
+ * A structure pick additionally prefers a hex without another structure bounty
+ * of the same mayor, because two identical bounties per hex are never useful;
+ * when every candidate hex is already used, the full set stays available.
+ *
+ * @param candidates Infrastructure candidates of the mayor.
+ * @param mayor_num  Issuing mayor, used to count his active quests.
+ * @param gen        Generation settings holding the group weights.
+ * @return Indices into @p candidates to choose from; empty when the pool cannot
+ *         offer an infrastructure quest at all.
+ */
+static vector<size_t> pick_infrastructure(const vector<QuestCandidate>& candidates,
+                                          int mayor_num,
+                                          const QuestGenerationRules& gen) {
+    const auto group_of = [](const QuestCandidate& c) -> int {
+        if (c.subtype == Quest::LOCAL_BUILD_STRUCTURE) return structure_group_of(c.lair_type);
+        if (c.subtype == Quest::LOCAL_BUILD_ROAD) return INFRA_ROADS;
+        return INFRA_TOWER_INN;  // watchtower and inn
+    };
+
+    std::array<vector<size_t>, NINFRA_GROUPS> groups;
+    for (size_t i = 0; i < candidates.size(); i++)
+        groups[group_of(candidates[i])].push_back(i);
+
+    // Weighted draw over the available groups; missing groups pass their weight on.
+    vector<int> available;
+    for (int g = 0; g < NINFRA_GROUPS; g++)
+        if (!groups[g].empty()) available.push_back(g);
+    if (available.empty()) return {};
+
+    int total_weight = 0;
+    for (const int g : available) total_weight += max(0, gen.infra_group_weights[g]);
+
+    int group = -1;
+    if (available.size() == 1) {
+        group = available[0];  // nothing to draw between
+    } else if (total_weight > 0) {
+        int roll = rng::get_random(total_weight);
+        for (const int g : available) {
+            if (gen.infra_group_weights[g] <= 0) continue;
+            if (roll < gen.infra_group_weights[g]) { group = g; break; }
+            roll -= gen.infra_group_weights[g];
+        }
+    }
+    if (group < 0) {
+        // Every available weight is zero: fall back to a uniform draw.
+        group = available[rng::get_random(static_cast<int>(available.size()))];
+    }
+
+    if (group == INFRA_ROADS) return groups[INFRA_ROADS];
+
+    if (group == INFRA_TOWER_INN) {
+        // Least-used subtype first; equal counts are broken randomly.
+        int best_count = INT_MAX;
+        vector<int> ties;
+        for (const int st : { static_cast<int>(Quest::LOCAL_BUILD_TOWER),
+                              static_cast<int>(Quest::LOCAL_BUILD_INN) }) {
+            bool present = false;
+            for (const size_t i : groups[group])
+                if (candidates[i].subtype == st) { present = true; break; }
+            if (!present) continue;
+            const int count = active_infra_of_subtype(mayor_num, st);
+            if (count < best_count) {
+                best_count = count;
+                ties.assign(1, st);
+            } else if (count == best_count) {
+                ties.push_back(st);
             }
         }
-    }
-    int dbg_road = 0, dbg_tower = 0, dbg_inn = 0;
-    for (const auto& c : pool) {
-        if (c.subtype == Quest::LOCAL_BUILD_ROAD)  dbg_road++;
-        if (c.subtype == Quest::LOCAL_BUILD_TOWER) dbg_tower++;
-        if (c.subtype == Quest::LOCAL_BUILD_INN)   dbg_inn++;
+        if (ties.empty()) return {};
+        const int subtype = ties.size() == 1
+            ? ties[0]
+            : ties[rng::get_random(static_cast<int>(ties.size()))];
+        vector<size_t> idx;
+        for (const size_t i : groups[group])
+            if (candidates[i].subtype == subtype) idx.push_back(i);
+        return idx;
     }
 
-    logger::write("[quest] mayor unit#" + to_string(mayor->num) +
-                  " " + city->short_print() +
-                  " active=" + to_string(active) +
-                  " [dung=" + to_string(dungeon_active) +
-                  " hunt=" + to_string(hunt_active) +
-                  " infra=" + to_string(infra_active) + "]" +
-                  " pool=" + to_string(pool.size()) +
-                  " [wander=" + to_string(dbg_wander) +
-                  " lair=" + to_string(dbg_lair) +
-                  " dungeon=" + to_string(dbg_dungeon) +
-                  " road=" + to_string(dbg_road) +
-                  " tower=" + to_string(dbg_tower) +
-                  " inn=" + to_string(dbg_inn) + "]");
+    // Structure group: least-used building type first, then a fresh hex.
+    map<int,int> active_by_type;  // building -> active quests of the mayor
+    for (const size_t i : groups[group])
+        active_by_type.emplace(candidates[i].lair_type,
+                               active_structure_of_building(mayor_num,
+                                                            candidates[i].lair_type));
+    int best_count = INT_MAX;
+    for (const auto& entry : active_by_type)
+        best_count = min(best_count, entry.second);
+    vector<int> ties;
+    for (const auto& [building, count] : active_by_type)
+        if (count == best_count) ties.push_back(building);
+    if (ties.empty()) return {};
+    const int building = ties.size() == 1
+        ? ties[0]
+        : ties[rng::get_random(static_cast<int>(ties.size()))];
 
+    vector<size_t> all, fresh;
+    for (const size_t i : groups[group]) {
+        if (candidates[i].lair_type != building) continue;
+        all.push_back(i);
+        if (!has_active_structure_in_region(mayor_num, candidates[i].target_region))
+            fresh.push_back(i);
+    }
+    return fresh.empty() ? all : fresh;
+}
+
+/**
+ * @brief Fills one mayor's ordinary board for this turn.
+ *
+ * The settlement tier sets the active cap (6/8/10), the per-turn limit (3/3/4),
+ * the hard combat ceiling (half the cap) and the soft quota of every other
+ * category. All four categories travel through one indexed selection: economy
+ * and missions have no subtype yet, so their slots stay unused and the
+ * categories that do have targets fill the board. Overflow is therefore driven
+ * by actual availability, not by a hardcoded hand-off.
+ *
+ * Each category prefers the lowest active/quota ratio. The first round adds at
+ * most one quest to every available category; once each has one, later picks
+ * may add a second (max_new_per_category). Combat is the only hard ceiling.
+ * A dungeon is offered on at most one dungeon_draw_pct draw per eligible combat
+ * pick: a failed draw with no ordinary target ends combat for the pass rather
+ * than re-rolling or forcing the dungeon, and it never blocks infrastructure.
+ * Ineligible water targets are removed before the draw. Infrastructure draws
+ * its group by weight (pick_infrastructure): roads, watchtower/inn, the six
+ * production buildings, stables/oasis and temple/caravanserai. Inside the group
+ * the least-used type goes next, and a structure build prefers a fresh hex.
+ *
+ * Existing quests are left untouched: their expiry and target survive a tier
+ * change, and they keep blocking duplicate targets.
+ *
+ * The per-turn bookings live on @p e, so the handoff waves that run afterwards
+ * continue under the same caps instead of starting a fresh allowance.
+ *
+ * The dungeon roll has one extra effect: a failed draw records its dungeon
+ * targets in @p failed_dungeon_draws, so no later proposer re-rolls or force-
+ * posts them this turn. A dungeon the pass never got to roll stays unmarked and
+ * may still be offered to another mayor, whose own draw then applies.
+ *
+ * @param game                Game owning regions, dungeons and the quest id sequence.
+ * @param e                   Mayor's pass entry; its pool is consumed by the picks.
+ * @param failed_dungeon_draws Dungeon targets whose 25% draw already failed this
+ *                             turn, or nullptr when no handoff follows.
+ */
+static void issue_quests(Game& game, QuestMayorEntry& e,
+                         set<QuestTargetKey> *failed_dungeon_draws = nullptr) {
+    Unit *mayor = e.mayor;
+    const QuestGenerationRules& gen = ruleset_config().quests.generation;
+    const int tier_index = e.tier;
+    const QuestTierRules& tier = gen.tier[tier_index];
+    BoardUsage& usage = e.usage;
+
+    // Only an invested mayor speaks for the town. The cornucopia is his seal of
+    // office, handed over by AdjustCityMon the turn after he takes the hall, so a
+    // mayor who has just replaced a killed predecessor issues nothing until the
+    // town has formally installed him.
+    if (mayor->items.GetNum(I_CORNUCOPIA) == 0) return;
+
+    if (usage.active >= tier.active_cap || tier.new_per_turn <= 0) return;
+
+    vector<QuestCandidate>& pool = e.pool;
     if (pool.empty()) return;
 
-    // Count ocean quests already issued by this mayor (cap = 1).
-    int ocean_active = 0;
-    for (const auto& q : quests) {
-        if (q->scope == Quest::SCOPE_LOCAL && q->issuer_unit == mayor->num) {
-            ARegion *tr = regions.GetRegion(q->regionnum);
-            if (tr && is_water_region(tr)) ocean_active++;
-        }
+    // One indexed pool per category: every category uses the same quota and
+    // round rules, and a future subtype only needs a candidate in its pool.
+    vector<QuestCandidate> by_cat[Quest::NCATEGORIES];
+    for (auto& c : pool) {
+        const Quest::Category cat = Quest::category_of(c.subtype);
+        if (cat == Quest::CATEGORY_STANDALONE) continue;
+        by_cat[cat].push_back(std::move(c));
     }
+    pool.clear();
 
-    // If the infra slot is free and several infra types have candidates, pick exactly one
-    // type uniformly at random and drop the others — prevents the type with most candidates
-    // (typically INN, one per domain region) from drowning out road/tower by sheer count.
-    if (infra_active < gen.infra_cap) {
-        std::vector<Quest::Subtype> present;
-        for (const auto& c : pool) {
-            if (c.subtype != Quest::LOCAL_BUILD_ROAD &&
-                c.subtype != Quest::LOCAL_BUILD_TOWER &&
-                c.subtype != Quest::LOCAL_BUILD_INN) continue;
-            Quest::Subtype st = static_cast<Quest::Subtype>(c.subtype);
-            if (std::find(present.begin(), present.end(), st) == present.end())
-                present.push_back(st);
+    // One call consumes this candidate set under the turn's shared allowance.
+    // Turn processing calls it once for the mayor's own pool and once per
+    // handoff wave for the incoming set; tests and tools call it once per
+    // simulated turn.
+    const int turn = game.TurnNumber();
+    bool combat_blocked = false;  // a dungeon draw found nothing acceptable
+
+    const auto quota_of = [&tier](const Quest::Category cat) -> int {
+        switch (cat) {
+            case Quest::CATEGORY_COMBAT:         return tier.combat_cap;
+            case Quest::CATEGORY_INFRASTRUCTURE: return tier.infra_cap;
+            case Quest::CATEGORY_ECONOMY:        return tier.economy_cap;
+            case Quest::CATEGORY_MISSIONS:       return tier.missions_cap;
+            default:                             return 0;
         }
-        if (present.size() > 1) {
-            Quest::Subtype keep = present[rng::get_random(static_cast<int>(present.size()))];
-            pool.erase(remove_if(pool.begin(), pool.end(),
-                [keep](const QuestCandidate& c) {
-                    bool is_infra = (c.subtype == Quest::LOCAL_BUILD_ROAD ||
-                                     c.subtype == Quest::LOCAL_BUILD_TOWER ||
-                                     c.subtype == Quest::LOCAL_BUILD_INN);
-                    return is_infra && c.subtype != keep;
-                }),
-                pool.end());
+    };
+    const auto dungeon_available = [&]() {
+        return usage.dungeon < tier.dungeon_cap
+            && e.new_dungeons < gen.max_new_dungeons;
+    };
+    const auto category_available = [&](const Quest::Category cat) {
+        if (cat == Quest::CATEGORY_STANDALONE) return false;
+        if (by_cat[cat].empty()) return false;
+        if (cat == Quest::CATEGORY_COMBAT) {
+            if (combat_blocked) return false;
+            if (usage.category(cat) >= tier.combat_cap) return false;
+            if (!dungeon_available()) {
+                // With the dungeon subset closed only ordinary targets remain.
+                for (const auto& c : by_cat[cat])
+                    if (!c.is_dungeon) return true;
+                return false;
+            }
         }
-    }
+        return true;
+    };
 
-    // --- Pick random candidates until the mayor's budget is full ---
-    int new_hunt_this_run = 0;  // at most 1 new hunt slot filled per turn
-    while (active < gen.per_mayor && !pool.empty()) {
-        int idx = rng::get_random(static_cast<int>(pool.size()));
-        QuestCandidate c = pool[idx];   // copy before erase — reference would dangle
-        pool.erase(pool.begin() + idx);
+    constexpr Quest::Category cat_order[] = {
+        Quest::CATEGORY_COMBAT, Quest::CATEGORY_INFRASTRUCTURE,
+        Quest::CATEGORY_ECONOMY, Quest::CATEGORY_MISSIONS,
+    };
 
-        // Slot budget checks.
-        if (c.subtype == Quest::LOCAL_BUILD_ROAD ||
-            c.subtype == Quest::LOCAL_BUILD_TOWER ||
-            c.subtype == Quest::LOCAL_BUILD_INN) {
-            if (infra_active >= gen.infra_cap) continue;
-        } else if (c.is_dungeon) {
-            if (dungeon_active >= gen.dungeon_cap) continue;
+    while (usage.active < tier.active_cap && e.new_this_run < tier.new_per_turn) {
+        // First round: one new quest per available category with targets. Once
+        // every available category has one, later picks may add a second.
+        bool unstarted = false;
+        for (const Quest::Category cat : cat_order)
+            if (category_available(cat) && e.new_by_category[cat] == 0)
+                unstarted = true;
+        const int per_category_limit = unstarted ? 1 : gen.max_new_per_category;
+
+        // Lowest active/quota ratio wins; ties keep the fixed category order.
+        Quest::Category chosen = Quest::CATEGORY_STANDALONE;
+        bool have_choice = false;
+        int  best_ratio  = INT_MAX;
+
+        for (const Quest::Category cat : cat_order) {
+            if (!category_available(cat)) continue;
+            if (e.new_by_category[cat] >= per_category_limit) continue;
+
+            const int quota = quota_of(cat);
+            const int ratio = quota > 0 ? usage.category(cat) * 1000 / quota : INT_MAX;
+            if (!have_choice || ratio < best_ratio) {
+                chosen      = cat;
+                best_ratio  = ratio;
+                have_choice = true;
+            }
+        }
+
+        if (!have_choice) break;
+
+        QuestCandidate c{ Quest::LOCAL_HUNT, e.city, nullptr, 0 };
+        if (chosen == Quest::CATEGORY_COMBAT) {
+            vector<size_t> ordinary_idx, dungeon_idx;
+            const bool dungeon_ok = dungeon_available();
+            for (size_t i = 0; i < by_cat[chosen].size(); i++) {
+                if (!by_cat[chosen][i].is_dungeon) { ordinary_idx.push_back(i); continue; }
+                if (dungeon_ok) dungeon_idx.push_back(i);
+            }
+
+            bool take_dungeon = false;
+            if (!dungeon_idx.empty()) {
+                // One dungeon_draw_pct draw per eligible combat pick. A failed
+                // draw with no ordinary target ends combat for this pass: no
+                // retry, no forced dungeon, and infrastructure keeps its turn.
+                take_dungeon = rng::get_random(100) < gen.dungeon_draw_pct;
+                if (!take_dungeon && failed_dungeon_draws) {
+                    // A failed roll is final for these targets this turn: no
+                    // later proposer may re-roll them or force a post.
+                    for (const size_t i : dungeon_idx)
+                        failed_dungeon_draws->insert(target_key(by_cat[chosen][i]));
+                }
+            }
+            const vector<size_t>& from = take_dungeon ? dungeon_idx : ordinary_idx;
+            if (from.empty()) {
+                // Nothing acceptable behind this draw. Do not roll again this
+                // pass: repeated rolls would be a disguised forced fill.
+                combat_blocked = true;
+                continue;
+            }
+            c = take_candidate(by_cat[chosen], from);
+        } else if (chosen == Quest::CATEGORY_INFRASTRUCTURE) {
+            // Weighted group draw, then the least-used type inside the group.
+            // The picker reads the quest list, so a quest issued earlier in this
+            // pass already counts toward its type.
+            vector<size_t> idx = pick_infrastructure(by_cat[chosen], mayor->num, gen);
+            if (idx.empty()) break;
+            c = take_candidate(by_cat[chosen], idx);
         } else {
-            // LOCAL_HUNT or non-dungeon LOCAL_LAIR_CLEAR.
-            if (hunt_active >= gen.hunt_cap) continue;
-            if (new_hunt_this_run >= 1) continue;  // fill only 1 hunt slot per turn
+            // Economy and missions have no subtype yet; the generic pick keeps
+            // the same path ready for when they do.
+            vector<size_t> idx;
+            for (size_t i = 0; i < by_cat[chosen].size(); i++) idx.push_back(i);
+            c = take_candidate(by_cat[chosen], idx);
         }
 
         // Re-check kill target (may have been claimed by an earlier iteration).
         if (c.target && is_active_kill_target(c.target->num)) continue;
-        // Ocean quest cap: at most 1 per mayor.
-        if (c.target && c.is_ocean && ocean_active >= 1) continue;
+        // Re-check build target (the same site may have been taken this pass).
+        if (!c.target && has_active_build_target(c.target_region, c.lair_type)) continue;
+        // Ocean quest cap: at most 1 per mayor. Ineligible water candidates are
+        // filtered before the draw; this is the belt-and-braces check.
+        if (c.target && c.is_ocean && e.ocean_active >= 1) continue;
 
-        int turn = TurnNumber();
-        int std_expires = turn + gen.ttl;
+        create_local_quest(game, e, c, turn);
 
-        auto q           = make_shared<Quest>();
-        q->num           = questseq++;
-        q->scope         = Quest::SCOPE_LOCAL;
-        q->subtype       = c.subtype;
-        q->tokens        = c.tokens;
-        q->issuer_unit   = mayor->num;
-        q->issuer_region = c.region->num;
-        q->created_turn  = turn;
-        q->building      = c.lair_type;      // road/lair type (>=0), or -(dungeon_type+1) (<0)
-        q->regionnum     = c.target_region;  // destination or region where target lives
+        // Update the counters so the next pick sees the new state. The new
+        // quest is already in the quest list, so the type rotation reads it
+        // there and must not count it again.
+        usage.count(chosen, c.is_dungeon);
+        e.new_this_run++;
+        e.new_by_category[chosen]++;
+        if (c.is_dungeon) e.new_dungeons++;
 
-        // Mayor's settlement name — used in completion event messages.
-        std::string mayor_settlement = city->town ? city->town->name : city->name;
-
-        if (c.subtype == Quest::LOCAL_BUILD_ROAD) {
-            q->target       = -1;
-            q->regionname   = c.dest_name;  // destination settlement (for description)
-            q->expires_turn = std_expires;
-        } else if (c.subtype == Quest::LOCAL_BUILD_TOWER) {
-            q->target       = -1;
-            q->regionname   = mayor_settlement;  // issuer settlement (for event)
-            q->expires_turn = std_expires;
-        } else if (c.subtype == Quest::LOCAL_BUILD_INN) {
-            q->target       = -1;
-            q->regionname   = mayor_settlement;  // issuer settlement (for event)
-            q->expires_turn = std_expires;
-        } else if (c.subtype == Quest::LOCAL_HUNT) {
-            q->target         = c.target->num;
-            q->target_monster = best_hunt_tokens_race(c.target);
-            q->regionname     = mayor_settlement;
-            q->expires_turn   = std_expires;
-        } else {
-            // LOCAL_LAIR_CLEAR (dungeon or simple lair).
-            q->target       = c.target->num;
-            q->regionname   = mayor_settlement;
-            q->expires_turn = (c.dungeon_expires > 0)
-                              ? min(std_expires, c.dungeon_expires)
-                              : std_expires;
+        if (c.target && c.is_ocean) {
+            // One water bounty per mayor: remaining water targets are no longer
+            // eligible for this pass and must not consume later draws.
+            e.ocean_active++;
+            std::erase_if(by_cat[Quest::CATEGORY_COMBAT],
+                          [](const QuestCandidate& x) { return x.is_ocean; });
         }
-
-        quests.push_back(q);
-        active++;
-
-        // Update slot counters.
-        if (c.subtype == Quest::LOCAL_BUILD_ROAD ||
-            c.subtype == Quest::LOCAL_BUILD_TOWER ||
-            c.subtype == Quest::LOCAL_BUILD_INN) {
-            infra_active++;
-        } else if (c.is_dungeon) {
-            dungeon_active++;
-        } else {
-            hunt_active++;
-            new_hunt_this_run++;
+        if (c.is_dungeon &&
+            (e.new_dungeons >= gen.max_new_dungeons ||
+             usage.dungeon >= tier.dungeon_cap)) {
+            // The dungeon allowance for this pass is spent; ordinary combat and
+            // every other category stay available.
+            std::erase_if(by_cat[Quest::CATEGORY_COMBAT],
+                          [](const QuestCandidate& x) { return x.is_dungeon; });
         }
-        if (c.target && c.is_ocean) ocean_active++;
-
-        static const char *subtype_names[] = {
-            "LOCAL_LAIR_CLEAR", "LOCAL_HUNT", "LOCAL_HARVEST", "GLOBAL_BOSS_HUNT",
-            "LOCAL_DELIVER", "LOCAL_VISIT", "LOCAL_GUARD", "LOCAL_ESCORT",
-            "GLOBAL_DESTROY", "LOCAL_BUILD_ROAD", "LOCAL_BUILD_TOWER", "LOCAL_BUILD_INN"
-        };
-        const char *sname = (c.subtype >= 0 && c.subtype < 12)
-                            ? subtype_names[c.subtype] : "UNKNOWN";
-        string target_info = c.target
-                             ? ("unit#" + to_string(c.target->num) + " (" + c.target->name + ")")
-                             : "build " + (c.lair_type >= 0 && c.lair_type < NOBJECTS
-                                           ? string(ObjectDefs[c.lair_type].name) : "?");
-        logger::write("[quest] created #" + to_string(q->num) +
-                      " " + sname +
-                      " target=" + target_info +
-                      " tokens=" + to_string(c.tokens) +
-                      " in " + c.region->short_print());
     }
+}
+
+/**
+ * @brief Removes candidates the mayor cannot accept in this pass.
+ *
+ * Capacity is checked per category, not per hex: a mayor whose combat board is
+ * full loses his monsters but keeps competing for building sites, so a full
+ * neighbour never blocks a target another mayor can still post. The dungeon
+ * subset and the water cap are filtered here as well; this keeps ineligible
+ * water targets away from the dungeon draw instead of wasting a roll on them.
+ *
+ * @param pool         Candidate pool of the mayor (modified in place).
+ * @param tier         Limits of the mayor's settlement tier.
+ * @param usage        Current active board of the mayor.
+ * @param ocean_active Active water quests already issued by the mayor.
+ */
+static void filter_pool_by_capacity(vector<QuestCandidate>& pool,
+                                    const QuestTierRules& tier,
+                                    const BoardUsage& usage,
+                                    const int ocean_active) {
+    const bool combat_full  =
+        usage.category(Quest::CATEGORY_COMBAT) >= tier.combat_cap;
+    const bool dungeon_full = usage.dungeon >= tier.dungeon_cap;
+
+    std::erase_if(pool, [&](const QuestCandidate& c) {
+        if (Quest::category_of(c.subtype) == Quest::CATEGORY_COMBAT && combat_full)
+            return true;
+        if (c.is_dungeon && dungeon_full)
+            return true;
+        if (c.target && c.is_ocean && ocean_active >= 1)
+            return true;
+        return false;
+    });
+}
+
+/**
+ * @brief Builds the generation record of one mayor.
+ *
+ * "Eligible" means the mayor may post new quests this pass: he holds the city
+ * key, his board is below the active cap of his tier and his tier allows at
+ * least one new quest. Only eligible mayors build a pool, so a full or
+ * uninvested mayor never blocks a target from a neighbour; the pool itself is
+ * filtered by per-category capacity before any arbitration.
+ *
+ * @param game  Game owning the regions.
+ * @param city  Mayor's settlement.
+ * @param mayor Living U_MAYOR of @p city.
+ * @return Entry with a domain, distance map and filtered pool when eligible,
+ *         an empty entry otherwise.
+ */
+static QuestMayorEntry make_mayor_entry(Game& game, ARegion *city, Unit *mayor) {
+    const QuestGenerationRules& gen = ruleset_config().quests.generation;
+    QuestMayorEntry e;
+    e.city  = city;
+    e.mayor = mayor;
+    e.tier  = quest_tier(city);
+    e.usage = board_usage(mayor->num);
+    const QuestTierRules& tier = gen.tier[e.tier];
+    e.eligible = mayor->items.GetNum(I_CORNUCOPIA) > 0
+              && e.usage.active < tier.active_cap
+              && tier.new_per_turn > 0;
+    if (e.eligible) {
+        e.domain = game.ComputeMayorDomain(city);
+        e.dist   = region_bfs_dist(city);
+        e.pool   = collect_quest_candidates(game, city, e.domain, gen);
+        e.ocean_active = active_ocean_quests(game, mayor->num);
+        filter_pool_by_capacity(e.pool, tier, e.usage, e.ocean_active);
+    }
+    return e;
+}
+
+/// Mayors standing in a completed Town Hall, gathered in region order.
+static vector<QuestMayorEntry> gather_quest_mayors(Game& game) {
+    vector<QuestMayorEntry> mayors;
+    for (const auto r : game.regions) {
+        for (const auto o : r->objects) {
+            if (o->type != O_TOWN_HALL || o->incomplete > 0) continue;
+            for (const auto u : o->units) {
+                if (u->type != U_MAYOR || u->GetMen() <= 0) continue;
+                mayors.push_back(make_mayor_entry(game, r, u));
+                break;  // one mayor per hall
+            }
+        }
+    }
+    return mayors;
+}
+
+/**
+ * @brief Records every eligible mayor's offer of each unique target.
+ *
+ * Built before arbitration prunes the pools: each target keeps the ordered list
+ * of mayors whose own pool proposed it, closest first with ties going to the
+ * lower city region number — the same order the arbitrator uses to name the
+ * owner. The handoff pass reads that list to offer a target its owner left
+ * unposted to the next eligible proposer, without re-collecting candidates.
+ *
+ * Each offer keeps its proposer's own candidate copy: a road segment shared by
+ * two cities may be described toward a different destination from each side.
+ *
+ * @param mayors Pass entries; only eligible mayors contribute.
+ * @return Target key -> ordered offers, iterated in deterministic key order.
+ */
+static map<QuestTargetKey, TargetProposal>
+snapshot_target_proposals(const vector<QuestMayorEntry>& mayors) {
+    map<QuestTargetKey, TargetProposal> proposals;
+    for (size_t i = 0; i < mayors.size(); i++) {
+        const QuestMayorEntry& e = mayors[i];
+        if (!e.eligible) continue;
+        set<QuestTargetKey> seen;  // one offer per mayor per target
+        for (const auto& c : e.pool) {
+            const QuestTargetKey key = target_key(c);
+            if (!seen.insert(key).second) continue;
+            proposals[key].offers.push_back({ i, c });
+        }
+    }
+
+    const auto distance_to = [&mayors](const size_t i, const int region) {
+        const auto it = mayors[i].dist.find(region);
+        return it == mayors[i].dist.end() ? INT_MAX : it->second;
+    };
+    for (auto& [key, proposal] : proposals) {
+        const int region = key.region;
+        sort(proposal.offers.begin(), proposal.offers.end(),
+             [&mayors, &distance_to, region](const TargetOffer& a, const TargetOffer& b) {
+                 const int da = distance_to(a.mayor, region);
+                 const int db = distance_to(b.mayor, region);
+                 if (da != db) return da < db;
+                 return mayors[a.mayor].city->num < mayors[b.mayor].city->num;
+             });
+    }
+    return proposals;
+}
+
+/// True when an active quest already carries this target.
+static bool is_claimed_target(const QuestTargetKey& key) {
+    if (key.kind == 0) return is_active_kill_target(key.value);
+    return has_active_build_target(key.region, key.value);
+}
+
+/**
+ * @brief Offers targets their owner did not post to the next ranked proposer.
+ *
+ * The fill pass can end with a target still free: its owner's per-turn
+ * allowance, a category allowance or the active cap can run out before the
+ * target is drawn. The target is then offered to its next proposer in the same
+ * closest-first order (BFS distance, ties to the lower city region number),
+ * during the same turn.
+ *
+ * The handoff runs in waves. Each wave gives every unclaimed target one chance
+ * at its next untried proposer, then calls the ordinary issue_quests() for each
+ * receiving mayor with that wave's incoming candidates. The allocator therefore
+ * keeps its own two-round and least-filled category selection, its 25% dungeon
+ * draw, and the per-turn bookings left by the fill pass — no allocation logic is
+ * duplicated here. A target posted by the wave is dropped; any other advances to
+ * the next proposer on the next wave, so every (target, proposer) pair is tried
+ * at most once, rank 0 being the fill pass itself.
+ *
+ * A dungeon whose 25% draw failed is in @p failed_dungeon_draws and is never
+ * offered again this turn. A dungeon the owner never got to roll (his board was
+ * full) stays eligible: the receiving mayor makes his own draw under his own
+ * caps. Every wave strictly increases the rank of at least one target, so the
+ * loop terminates even when domains overlap in a ring.
+ *
+ * @param game                Game owning the quest id sequence.
+ * @param mayors              Pass entries; their bookings are updated in place.
+ * @param proposals           Ranked offers snapshotted before arbitration pruned them.
+ * @param failed_dungeon_draws Dungeon targets already rejected by a failed draw.
+ */
+static void handoff_unclaimed_targets(Game& game, vector<QuestMayorEntry>& mayors,
+                                      const map<QuestTargetKey, TargetProposal>& proposals,
+                                      set<QuestTargetKey>& failed_dungeon_draws) {
+    // Rank 0 was the fill pass's own attempt (the arbitrator's owner); the
+    // handoff starts at rank 1 and advances one proposer per wave.
+    map<QuestTargetKey, size_t> next_rank;
+    for (const auto& entry : proposals)
+        next_rank[entry.first] = 1;
+
+    for (;;) {
+        map<size_t, vector<QuestCandidate>> wave;  // mayor index -> incoming candidates
+        for (const auto& [key, proposal] : proposals) {
+            size_t& rank = next_rank[key];
+            if (rank >= proposal.offers.size()) continue;   // no proposer left
+            if (is_claimed_target(key)) continue;           // already posted
+            if (failed_dungeon_draws.count(key)) continue;  // a failed roll is final
+            const TargetOffer& offer = proposal.offers[rank++];
+            wave[offer.mayor].push_back(offer.candidate);
+        }
+        if (wave.empty()) break;
+
+        for (auto& [index, pool] : wave) {
+            QuestMayorEntry& e = mayors[index];
+            e.pool = std::move(pool);
+            issue_quests(game, e, &failed_dungeon_draws);
+            // issue_quests may return before consuming the pool (board full);
+            // the leftovers move to the next proposer on the next wave.
+            e.pool.clear();
+        }
+    }
+}
+
+/**
+ * @brief Fills one mayor's ordinary board (standalone entry point).
+ *
+ * Kept as the API used by tests and tools. It builds the same candidate pools
+ * and runs the same closest-mayor arbitration as the batch pass, so a repeated
+ * call is order-independent: the closest eligible proposer wins a contested
+ * target whichever mayor is visited first. No handoff runs here — a target this
+ * mayor cannot post stays free rather than moving to a neighbour.
+ *
+ * @param city  Mayor's settlement.
+ * @param mayor Living U_MAYOR with the city key.
+ * @see Game::GenerateLocalQuestsForAllMayors
+ */
+void Game::GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor) {
+    if (!city || !mayor) return;
+
+    vector<QuestMayorEntry> mayors = gather_quest_mayors(*this);
+    auto self = find_if(mayors.begin(), mayors.end(),
+                        [mayor](const QuestMayorEntry& e) { return e.mayor == mayor; });
+    if (self == mayors.end()) {
+        // A caller may pass a mayor who is not inside a completed hall.
+        mayors.push_back(make_mayor_entry(*this, city, mayor));
+        self = mayors.end() - 1;
+    }
+
+    arbitrate_targets(mayors);
+    issue_quests(*this, *self);
+}
+
+/**
+ * @brief Fills the ordinary board of every invested mayor in a completed Town Hall.
+ *
+ * Gathers the mayors first and builds every candidate pool once, then
+ * arbitrates per actual target, so a monster, dungeon boss or building site
+ * reachable from two cities is posted by the closest eligible mayor only. Ties
+ * go to the lower city region number. The visit order therefore cannot change
+ * the outcome.
+ *
+ * A target its owner cannot fit into this turn's board is offered to its next
+ * ranked proposer (handoff_unclaimed_targets), including a dungeon the owner
+ * was too full to roll. A dungeon whose 25% draw failed is never re-offered, so
+ * no draw is repeated and no dungeon is forced.
+ *
+ * @note The starter Town Hall quest is issued by a separate pass and never
+ *       competes for these targets.
+ */
+void Game::GenerateLocalQuestsForAllMayors() {
+    vector<QuestMayorEntry> mayors = gather_quest_mayors(*this);
+    if (mayors.empty()) return;
+
+    // Snapshot before arbitration prunes the pools and the fill pass consumes
+    // them: the handoff needs every proposer, not only the winner.
+    const map<QuestTargetKey, TargetProposal> proposals =
+        snapshot_target_proposals(mayors);
+
+    arbitrate_targets(mayors);
+    // Shared across the fill pass and every handoff wave: once a dungeon draw
+    // fails for a target this turn, no proposer may take it.
+    set<QuestTargetKey> failed_dungeon_draws;
+    for (auto& e : mayors) {
+        if (!e.eligible) continue;
+        issue_quests(*this, e, &failed_dungeon_draws);
+    }
+
+    handoff_unclaimed_targets(*this, mayors, proposals, failed_dungeon_draws);
 }

@@ -252,8 +252,6 @@ int QuestList::check_road_quest(ARegion *r, int road_type, Unit *u, std::string 
         events->AddFact(f);
     }
 
-    logger::write("[quest] road quest #" + std::to_string(found->num) +
-                  " completed by " + u->name + " in " + r->short_print());
     erase_with_cleanup(found);
     return 1;
 }
@@ -293,8 +291,6 @@ int QuestList::check_tower_quest(ARegion *r, Unit *u, std::string *quest_rewards
         events->AddFact(f);
     }
 
-    logger::write("[quest] tower quest #" + std::to_string(found->num) +
-                  " completed by " + u->name + " in " + r->short_print());
     erase_with_cleanup(found);
     return 1;
 }
@@ -334,8 +330,6 @@ int QuestList::check_inn_quest(ARegion *r, Unit *u, std::string *quest_rewards, 
         events->AddFact(f);
     }
 
-    logger::write("[quest] inn quest #" + std::to_string(found->num) +
-                  " completed by " + u->name + " in " + r->short_print());
     erase_with_cleanup(found);
     return 1;
 }
@@ -371,12 +365,79 @@ int QuestList::check_town_hall_quest(ARegion *r, Unit *u, std::string *quest_rew
     if (events) {
         auto *f = new QuestCompletedFact();
         f->subtype    = Quest::LOCAL_BUILD_TOWN_HALL;
+        f->quest_num  = found->num;
         f->settlement = settlement;
         events->AddFact(f);
     }
 
-    logger::write("[quest] town hall quest #" + std::to_string(found->num) +
-                  " completed by " + u->name + " in " + r->short_print());
+    erase_with_cleanup(found);
+    return 1;
+}
+
+/**
+ * @brief Pays a LOCAL_BUILD_STRUCTURE bounty when its building is finished.
+ *
+ * A structure quest names one site and one object type: the match is
+ * `regionnum == r->num && building == building`, so the same structure raised in
+ * another hex never claims the bounty. The hook is reached only when an object
+ * goes from under construction to complete; maintenance of an already finished
+ * building never gets here, so repair pays nothing.
+ *
+ * Payout follows the other build quests: tokens go straight to the completing
+ * builder and become a debt of the issuing mayor's settlement. Awareness is not
+ * required - the bounty is for the deed.
+ *
+ * @param r             Region where the structure was completed.
+ * @param building      ObjectDefs index of the completed structure.
+ * @param u             Unit that performed the final construction.
+ * @param quest_rewards Appends the completion sentence to the builder's report.
+ * @param regions       Region list, used to name the issuer settlement when the
+ *                      stored regionname is missing (pre-5.2.8 saves).
+ * @param events        Gazette sink; a QuestCompletedFact is added when non-null.
+ * @return 1 when a quest was paid and removed, 0 when none matched.
+ * @note The first faction to finish the structure wins the bounty; later
+ *       completers in the same turn find no quest, as with the other builds.
+ * @see check_road_quest, check_tower_quest, check_inn_quest, check_town_hall_quest
+ */
+int QuestList::check_structure_quest(ARegion *r, int building, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events)
+{
+    std::shared_ptr<Quest> found;
+    for (const auto& q : quests) {
+        if (q->subtype != Quest::LOCAL_BUILD_STRUCTURE) continue;
+        if (q->regionnum != r->num) continue;
+        if (q->building != building) continue;
+        found = q;
+        break;
+    }
+    if (!found) return 0;
+
+    int tok = found->tokens;
+    u->items.SetNum(I_BOUNTY, u->items.GetNum(I_BOUNTY) + tok);
+    u->faction->DiscoverItem(I_BOUNTY, 0, 1);
+    u->faction->quest_debts[found->issuer_region] += tok;
+
+    // q->regionname holds the issuer settlement name; fall back to the issuer
+    // region when it is missing (the "-" sentinel of pre-5.2.8 saves).
+    ARegion *ir = regions.GetRegion(found->issuer_region);
+    std::string settlement = (found->regionname.empty() || found->regionname == "-")
+                             ? (ir && ir->town ? ir->town->name : (ir ? ir->name : "unknown"))
+                             : found->regionname;
+
+    if (quest_rewards) {
+        if (!quest_rewards->empty()) *quest_rewards += " ";
+        *quest_rewards += "Construction quest for the mayor of " + settlement + " completed: +" +
+                          std::to_string(tok) + " Bounty Token" + (tok != 1 ? "s" : "") + ".";
+    }
+
+    if (events) {
+        auto *f = new QuestCompletedFact();
+        f->subtype       = Quest::LOCAL_BUILD_STRUCTURE;
+        f->settlement    = settlement;
+        f->building_name = (building >= 0 && building < NOBJECTS)
+                           ? ObjectDefs[building].name : std::string("building");
+        events->AddFact(f);
+    }
+
     erase_with_cleanup(found);
     return 1;
 }

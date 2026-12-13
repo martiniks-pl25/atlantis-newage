@@ -53,7 +53,54 @@ class Quest
             LOCAL_BUILD_TOWER, // = 10: build a watchtower in a domain region that lacks one
             LOCAL_BUILD_INN,   // = 11: build an inn in a domain region that lacks one
             LOCAL_BUILD_TOWN_HALL, // = 12: build the Town Hall in a settlement that has none
+            LOCAL_BUILD_STRUCTURE, // = 13: build the object stored in `building` at the site in `regionnum`
         };
+
+        /**
+         * @brief Board partition used by the generation quotas (quest_generator.cpp).
+         *
+         * The ordinary board is split into categories, each with a soft quota;
+         * the combat category additionally has a hard ceiling. Standalone
+         * quests never consume a slot: the starter Town Hall bounty and the
+         * global pirate bounties are outside the mayor's budget.
+         */
+        enum Category {
+            CATEGORY_COMBAT = 0,      ///< wandering monster, ordinary lair, dungeon boss
+            CATEGORY_INFRASTRUCTURE,  ///< road, watchtower, inn, production and civic builds
+            CATEGORY_ECONOMY,         ///< reserved: production / harvest / delivery
+            CATEGORY_MISSIONS,        ///< reserved: visit / guard / escort
+            CATEGORY_STANDALONE,      ///< starter Town Hall and global bounties
+            NCATEGORIES
+        };
+
+        /**
+         * @brief Board category of a quest subtype.
+         * @param subtype One of the Subtype values.
+         * @return Category the subtype is counted under; CATEGORY_STANDALONE
+         *         when it never consumes an ordinary board slot.
+         */
+        static constexpr Category category_of(const int subtype) noexcept
+        {
+            switch (subtype) {
+                case LOCAL_HUNT:
+                case LOCAL_LAIR_CLEAR:
+                    return CATEGORY_COMBAT;
+                case LOCAL_BUILD_ROAD:
+                case LOCAL_BUILD_TOWER:
+                case LOCAL_BUILD_INN:
+                case LOCAL_BUILD_STRUCTURE:
+                    return CATEGORY_INFRASTRUCTURE;
+                case LOCAL_HARVEST:
+                case LOCAL_DELIVER:
+                    return CATEGORY_ECONOMY;
+                case LOCAL_VISIT:
+                case LOCAL_GUARD:
+                case LOCAL_ESCORT:
+                    return CATEGORY_MISSIONS;
+                default:
+                    return CATEGORY_STANDALONE;
+            }
+        }
 
         // Legacy fields — populated by Quest() ctor in quests.cpp.
         int type;
@@ -81,9 +128,10 @@ class Quest
         int amount_so_far   = 0;            // LOCAL_HARVEST accumulator
 
         // Absolute turn on which this quest expires (0 = no expiry).
-        // LOCAL quests: created_turn + quests.generation.ttl (RulesetConfig).
+        // LOCAL quests use the RulesetConfig TTL of their subtype: hunt 6,
+        // ordinary lair 9, simple builds (road, tower, inn, structure) 6 turns.
         // Starter LOCAL_BUILD_TOWN_HALL: 0 (indefinite, ends on completion or mayor death).
-        // Dungeon LOCAL quests: min(created_turn + TTL, spawn + lifetime + dying).
+        // Dungeon LOCAL quests: min(created_turn + dungeon TTL, spawn + lifetime + dying).
         // GLOBAL quests: 0 (no TTL).
         int expires_turn = 0;
 };
@@ -124,6 +172,11 @@ public:
     // Award tokens when builder completes a LOCAL_BUILD_TOWN_HALL quest in region r.
     // Standalone starter quest: pays the completing builder without requiring awareness.
     int check_town_hall_quest(ARegion *r, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events = nullptr);
+    // Award tokens when builder completes a LOCAL_BUILD_STRUCTURE quest: `building` is
+    // the ObjectDefs index that was just finished in region r, and the quest's site is
+    // its regionnum. `regions` is used to look up the issuer settlement name for the
+    // event message. Implemented in quests.cpp.
+    int check_structure_quest(ARegion *r, int building, Unit *u, std::string *quest_rewards, ARegionList& regions, Events *events = nullptr);
 
     inline void push_back(std::shared_ptr<Quest> q) { quests.push_back(q); }
     inline iterator begin() { return quests.begin(); }

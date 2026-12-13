@@ -7,9 +7,38 @@ const std::string& AGetNameString(int name) {
     return regionnames[name];
 }
 
+namespace {
+// One-shot request from UnitTestHelper::set_surface_world_size: the next
+// NewGame() builds its surface level this many cells wide and tall instead of
+// the default 2x4 fixture. CreateWorld() consumes and clears the request, so a
+// later helper always gets the default world. 0 means "default".
+int test_surface_width  = 0;
+int test_surface_height = 0;
+} // namespace
+
+void SetUnittestSurfaceWorldSize(int width, int height) {
+    test_surface_width  = width;
+    test_surface_height = height;
+}
+
 void Game::CreateWorld() {
     logger::write("Creating world");
+    const int surface_width  = test_surface_width;
+    const int surface_height = test_surface_height;
+    test_surface_width  = 0;
+    test_surface_height = 0;
+
     regions.create_levels(1);
+
+    if (surface_width > 0 && surface_height > 0) {
+        // Synthetic fixture for tests that need a bigger map than the 2x4
+        // default: one flat surface level only. No underworld, no shafts and no
+        // starting city - the requesting test places its own settlements and
+        // shapes the terrain.
+        regions.create_surface_level(0, surface_width, surface_height, "");
+        return;
+    }
+
     // because of the way regions are numbered, if you want 4 hexes you need a height of 4 and a width of 2.
     regions.create_surface_level(0, 2, 4, "");
     // Make an underworld level

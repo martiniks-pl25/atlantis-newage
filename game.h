@@ -617,9 +617,25 @@ public:
     void ResetCityMarketsExceptTrade(); // TEMPORARY — remove after one server turn
     void AssignTradeMarketsRoundRobin();
     void DoTowerObservation();
+    /// LOCAL quests removed by one ExpireLocalQuests() sweep, by reason.
+    struct LocalQuestSweep {
+        int expired  = 0; ///< TTL ran out
+        int orphaned = 0; ///< issuing mayor is gone
+    };
     void UpdateQuestAwareness();
-    void ExpireLocalQuests();
+    LocalQuestSweep ExpireLocalQuests();
+    // One aggregate [quest] line per turn: new quests by subtype, the sweep
+    // counts, and the active LOCAL total. Call after the starter pass.
+    void LogLocalQuestSummary(const LocalQuestSweep& sweep, int turn) const;
+    // Fills one mayor's board with the targets he is the closest proposer for.
+    // Kept for tests and tools: no handoff of targets he cannot post.
     void GenerateLocalQuestsForMayor(ARegion *city, Unit *mayor);
+    // Fills the ordinary board of every invested mayor in a completed Town Hall.
+    // The mayors are gathered first so a target contested by overlapping domains
+    // goes to the closest eligible mayor, with deterministic tie-breaking; a
+    // target its owner leaves unposted is offered to the next eligible proposer
+    // in the same turn.
+    void GenerateLocalQuestsForAllMayors();
     void GenerateTownHallQuestForMayor(ARegion *city, Unit *mayor);
     std::set<int> ComputeMayorDomain(ARegion *city);
     void ProcessDungeons();       // dungeon.cpp — see docs/DUNGEON_SYSTEM_DESIGN.md

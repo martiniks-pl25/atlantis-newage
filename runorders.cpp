@@ -1234,19 +1234,11 @@ void Game::PostProcessTurn()
     // ResetCityMarketsExceptTrade(); // one-time market migration, done
     ProcessDungeons();
     DoTowerObservation();
-    ExpireLocalQuests();
-    // Generate LOCAL quests for every alive mayor in an active Town Hall.
-    for (const auto r : regions) {
-        for (const auto o : r->objects) {
-            if (o->type != O_TOWN_HALL || o->incomplete > 0) continue;
-            for (const auto u : o->units) {
-                if (u->type == U_MAYOR && u->GetMen() > 0) {
-                    GenerateLocalQuestsForMayor(r, u);
-                    break;
-                }
-            }
-        }
-    }
+    const LocalQuestSweep quest_sweep = ExpireLocalQuests();
+    // Generate LOCAL quests for every invested mayor in an active Town Hall.
+    // The mayors are gathered first so a target contested by overlapping domains
+    // is posted by the closest eligible mayor only.
+    GenerateLocalQuestsForAllMayors();
     // Starter Town Hall quest: only the outdoor mayor (dummy object) issues it.
     // The generator itself rejects a settlement with any O_TOWN_HALL object
     // (completed or under construction) and enforces one quest per settlement.
@@ -1261,6 +1253,8 @@ void Game::PostProcessTurn()
             }
         }
     }
+    // One aggregate line for the whole turn's LOCAL quest activity.
+    LogLocalQuestSummary(quest_sweep, TurnNumber());
     UpdateQuestAwareness();
 }
 

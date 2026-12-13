@@ -4,6 +4,8 @@
 
 #include "quest_data.h"
 #include "../gamedata.h"
+#include "../dungeon.h"
+#include "../aregion.h"
 
 void NewOriginsSetupQuests()
 {
@@ -15,6 +17,18 @@ void NewOriginsSetupQuests()
     AddHuntTarget(I_DRAGON,  5);
     AddHuntTarget(I_TROLL,   2);
     AddHuntTarget(I_SKELETON,3);
+
+    // Dungeon lair targets (O_DUNGEON_ENTRANCE is matched by dungeon_type).
+    // These mirror neworigins/quest_setup.cpp (6/9/12/15 tokens); without them
+    // the generator skips every dungeon boss because dtok would be zero.
+    AddLairTarget(O_DUNGEON_ENTRANCE, 6,  ARegionArray::LEVEL_SURFACE,
+                  static_cast<int>(DungeonType::DUNGEON_KOBOLD_WARRENS));
+    AddLairTarget(O_DUNGEON_ENTRANCE, 9,  ARegionArray::LEVEL_SURFACE,
+                  static_cast<int>(DungeonType::DUNGEON_SKELETON_RUINS));
+    AddLairTarget(O_DUNGEON_ENTRANCE, 12, ARegionArray::LEVEL_SURFACE,
+                  static_cast<int>(DungeonType::DUNGEON_DEMON_PIT));
+    AddLairTarget(O_DUNGEON_ENTRANCE, 15, ARegionArray::LEVEL_SURFACE,
+                  static_cast<int>(DungeonType::DUNGEON_DRAGON_LAIR));
 
     // Boss targets for pirate captain tests.
     AddBossTarget(I_PIRATE_CAPTAIN, 4);

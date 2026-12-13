@@ -274,8 +274,10 @@ public:
     void GetEvents(std::list<Event> &events) override;
 
     int subtype = -1;          // Quest::Subtype value
+    int quest_num = 0;         // Quest::num, selects the authored Gazette variant
     std::string target_name;   // monster name (kill quests)
     std::string settlement;    // mayor's settlement name
+    std::string building_name; // structure name (LOCAL_BUILD_STRUCTURE only)
 };
 
 #endif // EVENTS_H

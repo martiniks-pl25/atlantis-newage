@@ -217,20 +217,74 @@ struct QuestRewardRules {
 };
 
 /**
+ * @brief Quest board limits for one settlement tier (quest_generator.cpp).
+ *
+ * The ordinary board is split into categories, each with a soft quota, and
+ * the combat category also has a hard ceiling because boss hunts pay the
+ * largest rewards. A tier carries the domain shape as well: a city is
+ * expected to look further than a village.
+ *
+ * Existing quests are never rewritten when a settlement changes tier; the
+ * tier in force is read afresh each time a mayor fills his board.
+ *
+ * Indexed by `TownInfo::TownType()`: 0 = Village, 1 = Town, 2 = City.
+ */
+struct QuestTierRules {
+    int active_cap   = 6;  ///< active ordinary local quests per mayor
+    int new_per_turn = 3;  ///< new ordinary quests a mayor may issue per turn
+    int combat_cap   = 3;  ///< hard ceiling: hunt + ordinary lair + dungeon
+    int dungeon_cap  = 1;  ///< hard ceiling on the dungeon subset of combat
+    int infra_cap    = 1;  ///< soft quota: road / watchtower / inn / structure builds
+    int economy_cap  = 1;  ///< soft quota: economy quests (no subtype implemented yet)
+    int missions_cap = 1;  ///< soft quota: mission quests (no subtype implemented yet)
+    int domain_min_land    = 20; ///< the domain grows until it holds this many land hexes...
+    int domain_max_depth   = 4;  ///< ...or reaches this radius, counted from the city
+    int domain_water_limit = 8;  ///< water hexes kept in the domain, closest first
+};
+
+/**
  * @brief Mayor quest board (quest_generator.cpp).
+ *
+ * Defaults are the NewOrigins values; a ruleset overrides only what differs
+ * (neworigins/ruleset_config.cpp). The category quotas are soft — a slot one
+ * category leaves unused is available to another — and the active cap equals
+ * their sum: 6 / 8 / 10 across the three tiers.
  */
 struct QuestGenerationRules {
-    int ttl         = 12; ///< turns before an unfinished local quest expires
-    int per_mayor   = 5;  ///< active local quests per mayor
-    int dungeon_cap = 1;  ///< dungeon quests per mayor
-    int hunt_cap    = 2;  ///< hunt / lair quests per mayor
-    int infra_cap   = 1;  ///< road / tower / inn quests per mayor
+    int dungeon_ttl = 12; ///< dungeon TTL ceiling, further cut by the time to closure
+    int hunt_ttl    = 6;  ///< turns a wandering-monster hunt stays on the board
+    int lair_ttl    = 9;  ///< turns an ordinary-lair quest stays on the board
+    int build_ttl   = 6;  ///< turns a road / watchtower / inn quest stays on the board
+    int structure_ttl = 6; ///< turns a LOCAL_BUILD_STRUCTURE quest stays on the board
+    int start_depth = 2;  ///< domain radius every tier starts from
+    int dungeon_draw_pct       = 25; ///< share of combat draws that go to a dungeon when one is available
+    int dungeon_min_turns_left = 6;  ///< turns a dungeon needs before closure to be offered
+    int max_new_per_category   = 2;  ///< new quests one category may add in a generation pass
+    int max_new_dungeons       = 1;  ///< new dungeon bounties a mayor may issue in one pass
+    std::array<QuestTierRules, 3> tier = {{
+        { .active_cap = 6,  .new_per_turn = 3, .combat_cap = 3, .dungeon_cap = 1,
+          .infra_cap = 1, .economy_cap = 1, .missions_cap = 1,
+          .domain_min_land = 20, .domain_max_depth = 4, .domain_water_limit = 8 },
+        { .active_cap = 8,  .new_per_turn = 3, .combat_cap = 4, .dungeon_cap = 2,
+          .infra_cap = 1, .economy_cap = 2, .missions_cap = 1,
+          .domain_min_land = 25, .domain_max_depth = 5, .domain_water_limit = 12 },
+        { .active_cap = 10, .new_per_turn = 4, .combat_cap = 5, .dungeon_cap = 3,
+          .infra_cap = 2, .economy_cap = 2, .missions_cap = 1,
+          .domain_min_land = 36, .domain_max_depth = 6, .domain_water_limit = 16 },
+    }};
     int road_tokens  = 1; ///< reward for a road quest
     int tower_tokens = 1; ///< reward for a watchtower quest
     int inn_tokens   = 1; ///< reward for an inn quest
-    int domain_water_limit = 16; ///< water hexes kept in a mayor's domain, closest first
-    int domain_min_land    = 24; ///< the domain grows until it has this many land hexes...
-    int domain_max_depth   = 4;  ///< ...or reaches this radius (it starts at 2)
+    int structure_tokens = 1; ///< reward for a LOCAL_BUILD_STRUCTURE quest
+    /**
+     * Draw weights of the five infrastructure groups, in this order:
+     * roads; watchtower + inn; the production buildings (farm, ranch, mine,
+     * quarry, timber yard, trapping hut); stables + oasis; temple + caravanserai.
+     * A group with no candidate hands its weight to the others, so only the
+     * ratios between available groups matter. See
+     * docs/QUEST_IDEAS_AND_PLAYER_ACTIVITY.md section 9.9.
+     */
+    std::array<int, 5> infra_group_weights = { 25, 20, 35, 10, 10 };
     int road_search_min = 3;     ///< nearest settlement a road quest may link to
     int road_search_max = 10;    ///< farthest settlement a road quest may link to
 };
@@ -240,6 +294,21 @@ struct QuestRules {
     QuestRewardRules reward;
     QuestGenerationRules generation;
 };
+
+/**
+ * @brief Range checks for one tier of the quest board, run at compile time.
+ * @param t            Tier values to check.
+ * @param start_depth  Shared domain starting radius.
+ */
+[[nodiscard]] consteval bool valid_tier(const QuestTierRules& t, const int start_depth) noexcept
+{
+    return t.active_cap >= 0 && t.new_per_turn >= 0 && t.new_per_turn <= t.active_cap
+        && t.combat_cap >= 0 && t.combat_cap <= t.active_cap
+        && t.dungeon_cap >= 0 && t.dungeon_cap <= t.combat_cap
+        && t.infra_cap >= 0 && t.economy_cap >= 0 && t.missions_cap >= 0
+        && t.domain_water_limit >= 0 && t.domain_min_land >= 0
+        && t.domain_max_depth >= start_depth;
+}
 
 /**
  * @brief Range checks for quest values, run at compile time by each ruleset
@@ -252,10 +321,19 @@ struct QuestRules {
     const QuestGenerationRules& g = q.generation;
     return r.token_value >= 1 && r.token_variance >= 0 && r.magic_one_in >= 1
         && r.discount_pct >= 1 && r.discount_pct <= 99
-        && g.ttl >= 1 && g.per_mayor >= 0
-        && g.dungeon_cap >= 0 && g.hunt_cap >= 0 && g.infra_cap >= 0
+        && g.dungeon_ttl >= 1 && g.hunt_ttl >= 1 && g.lair_ttl >= 1 && g.build_ttl >= 1
+        && g.structure_ttl >= 1
+        && g.start_depth >= 2
+        && g.dungeon_draw_pct >= 0 && g.dungeon_draw_pct <= 100
+        && g.dungeon_min_turns_left >= 0
+        && g.max_new_per_category >= 1 && g.max_new_dungeons >= 0
+        && valid_tier(g.tier[0], g.start_depth)
+        && valid_tier(g.tier[1], g.start_depth)
+        && valid_tier(g.tier[2], g.start_depth)
         && g.road_tokens >= 1 && g.tower_tokens >= 1 && g.inn_tokens >= 1
-        && g.domain_water_limit >= 0 && g.domain_min_land >= 0 && g.domain_max_depth >= 2
+        && g.structure_tokens >= 1
+        && std::ranges::all_of(g.infra_group_weights, [](const int w) { return w >= 0; })
+        && std::ranges::any_of(g.infra_group_weights, [](const int w) { return w > 0; })
         && g.road_search_min >= 1 && g.road_search_max >= g.road_search_min;
 }
 
