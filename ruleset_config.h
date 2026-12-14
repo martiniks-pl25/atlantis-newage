@@ -248,7 +248,13 @@ struct QuestTierRules {
  * Defaults are the NewOrigins values; a ruleset overrides only what differs
  * (neworigins/ruleset_config.cpp). The category quotas are soft — a slot one
  * category leaves unused is available to another — and the active cap equals
- * their sum: 6 / 8 / 10 across the three tiers.
+ * their sum: 4 / 6 / 8 across the three tiers.
+ *
+ * The designed partition is 6 / 8 / 10. Economy and Missions have no subtype
+ * yet, so the board is capped two slots below it: the Economy quotas stay
+ * reserved for the next category, Missions is retired (0) for now. Restore
+ * `active_cap`, `new_per_turn`, `combat_cap` and `missions_cap` together once
+ * those categories gain objectives.
  */
 struct QuestGenerationRules {
     int dungeon_ttl = 12; ///< dungeon TTL ceiling, further cut by the time to closure
@@ -262,20 +268,21 @@ struct QuestGenerationRules {
     int max_new_per_category   = 2;  ///< new quests one category may add in a generation pass
     int max_new_dungeons       = 1;  ///< new dungeon bounties a mayor may issue in one pass
     std::array<QuestTierRules, 3> tier = {{
-        { .active_cap = 6,  .new_per_turn = 3, .combat_cap = 3, .dungeon_cap = 1,
-          .infra_cap = 1, .economy_cap = 1, .missions_cap = 1,
+        { .active_cap = 4, .new_per_turn = 2, .combat_cap = 2, .dungeon_cap = 1,
+          .infra_cap = 1, .economy_cap = 1, .missions_cap = 0,
           .domain_min_land = 20, .domain_max_depth = 4, .domain_water_limit = 8 },
-        { .active_cap = 8,  .new_per_turn = 3, .combat_cap = 4, .dungeon_cap = 2,
-          .infra_cap = 1, .economy_cap = 2, .missions_cap = 1,
+        { .active_cap = 6, .new_per_turn = 2, .combat_cap = 3, .dungeon_cap = 2,
+          .infra_cap = 1, .economy_cap = 2, .missions_cap = 0,
           .domain_min_land = 25, .domain_max_depth = 5, .domain_water_limit = 12 },
-        { .active_cap = 10, .new_per_turn = 4, .combat_cap = 5, .dungeon_cap = 3,
-          .infra_cap = 2, .economy_cap = 2, .missions_cap = 1,
+        { .active_cap = 8, .new_per_turn = 3, .combat_cap = 4, .dungeon_cap = 3,
+          .infra_cap = 2, .economy_cap = 2, .missions_cap = 0,
           .domain_min_land = 36, .domain_max_depth = 6, .domain_water_limit = 16 },
     }};
     int road_tokens  = 1; ///< reward for a road quest
     int tower_tokens = 1; ///< reward for a watchtower quest
     int inn_tokens   = 1; ///< reward for an inn quest
     int structure_tokens = 1; ///< reward for a LOCAL_BUILD_STRUCTURE quest
+    int town_hall_tokens = 2; ///< reward for the starter LOCAL_BUILD_TOWN_HALL quest
     /**
      * Draw weights of the five infrastructure groups, in this order:
      * roads; watchtower + inn; the production buildings (farm, ranch, mine,
@@ -331,7 +338,7 @@ struct QuestRules {
         && valid_tier(g.tier[1], g.start_depth)
         && valid_tier(g.tier[2], g.start_depth)
         && g.road_tokens >= 1 && g.tower_tokens >= 1 && g.inn_tokens >= 1
-        && g.structure_tokens >= 1
+        && g.structure_tokens >= 1 && g.town_hall_tokens >= 1
         && std::ranges::all_of(g.infra_group_weights, [](const int w) { return w >= 0; })
         && std::ranges::any_of(g.infra_group_weights, [](const int w) { return w > 0; })
         && g.road_search_min >= 1 && g.road_search_max >= g.road_search_min;

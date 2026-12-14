@@ -413,7 +413,7 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
     };
 
     // -----------------------------------------------------------------------
-    // Test 3: First pass respects the village per-turn quota (3) and the
+    // Test 3: First pass respects the village per-turn quota (2) and the
     // combat hard ceiling (half the active cap).
     // -----------------------------------------------------------------------
     "village first pass respects its per-turn quota"_test = [] {
@@ -787,7 +787,7 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
         auto q = town.starter();
         expect(q != nullptr);
         if (!q) return;
-        expect(q->tokens == 1_i) << "starter quest pays exactly 1 token";
+        expect(q->tokens == quest_gen().town_hall_tokens) << "starter quest pays the configured reward";
         expect(q->expires_turn == 0_i) << "starter quest is indefinite";
         expect(q->issuer_unit == mayor->num) << "issuer is the outdoor mayor";
         expect(q->issuer_region == r->num) << "issuer region is the settlement";
@@ -848,7 +848,7 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
         expect(loaded != nullptr);
         if (!loaded) return;
         expect(loaded->num == original->num);
-        expect(loaded->tokens == 1_i);
+        expect(loaded->tokens == quest_gen().town_hall_tokens);
         expect(loaded->expires_turn == 0_i);
         expect(loaded->issuer_unit == original->issuer_unit);
         expect(loaded->regionnum == town.region->num);
@@ -888,9 +888,10 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
         helper.run_month_orders();
 
         expect(hall->incomplete <= 0) << "the hall must be complete";
-        expect(builder->items.GetNum(I_BOUNTY) == 1) << "completion pays the builder";
+        expect(builder->items.GetNum(I_BOUNTY) == quest_gen().town_hall_tokens)
+            << "completion pays the builder";
         expect(quests.size() == 0_ul);
-        expect(builder_fac->quest_debts[r->num] == 1_i);
+        expect(builder_fac->quest_debts[r->num] == quest_gen().town_hall_tokens);
         int notices = 0;
         for (const auto& event : builder_fac->events)
             if (event.category == "quest" && event.message.find("Town Hall quest") != string::npos)
@@ -913,7 +914,7 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
         town.generate();
         auto second = town.starter();
         expect(second && second->num != first->num);
-        expect(builder->items.GetNum(I_BOUNTY) == 1_i);
+        expect(builder->items.GetNum(I_BOUNTY) == quest_gen().town_hall_tokens);
     };
 
     "starter quest does not consume the regular mayor budget"_test = [] {
@@ -945,12 +946,13 @@ ut::suite<"QuestGeneration"> quest_generation_suite = [] {
 // ===========================================================================
 // Tier-based generation regression suite (approved 2026-12-13)
 //
-// Numbers are the contract: active caps 6/8/10, per-turn quotas 3/3/4,
-// combat hard halves 3/4/5, dungeon subsets 1/2/3, soft infrastructure quotas
+// Numbers are the contract: active caps 4/6/8, per-turn quotas 2/2/3,
+// combat hard halves 2/3/4, dungeon subsets 1/2/3, soft infrastructure quotas
 // 1/1/2, TTLs hunt 6 / ordinary lair 9 / simple builds 6 / dungeon 12 cut to
 // the turns left before the entrance closes.
-// Economy (1/2/2) and Missions (1/1/1) have no implemented candidates, so the
-// redistribution tests watch their unused slots flow into infrastructure.
+// The caps sit two slots below the designed 6/8/10 because Economy (1/2/2) and
+// Missions (0) have no implemented candidates: the redistribution tests watch
+// their unused slots flow into infrastructure.
 // ===========================================================================
 namespace {
 
@@ -1007,7 +1009,7 @@ FirstPass run_first_pass(int tier) {
 struct BoardState { bool ok = false; int active = 0; int combat = 0; int infra = 0; };
 
 // Fills an empty board with both combat and infrastructure candidates. The
-// approved design fills 6/8/10 slots in two or three turns, so three passes
+// approved design fills 4/6/8 slots in two or three turns, so three passes
 // are enough and the tests assert the cap is reached that quickly.
 BoardState run_fill(int tier, int passes = 3) {
     BoardState out;
@@ -1261,7 +1263,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
     // -----------------------------------------------------------------------
     // Per-turn quota and the two-round composition rule.
     // -----------------------------------------------------------------------
-    "village first pass adds 3, at most 2 per category"_test = [] {
+    "village first pass adds 2, at most 2 per category"_test = [] {
         auto out = run_first_pass(TIER_VILLAGE);
         expect(out.ok);
         if (!out.ok) return;
@@ -1273,7 +1275,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
             << "the first round visits every available category";
     };
 
-    "town first pass adds 3, at most 2 per category"_test = [] {
+    "town first pass adds 2, at most 2 per category"_test = [] {
         auto out = run_first_pass(TIER_TOWN);
         expect(out.ok);
         if (!out.ok) return;
@@ -1283,7 +1285,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
         expect(out.stats.new_combat >= 1 && out.stats.new_infra >= 1);
     };
 
-    "city first pass adds 4, at most 2 per category"_test = [] {
+    "city first pass adds 3, at most 2 per category"_test = [] {
         auto out = run_first_pass(TIER_CITY);
         expect(out.ok);
         if (!out.ok) return;
@@ -1297,7 +1299,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
     // Active caps and redistribution of the unimplemented economy / missions
     // slots into infrastructure.
     // -----------------------------------------------------------------------
-    "village board fills to 6 and infrastructure absorbs unused slots"_test = [] {
+    "village board fills to 4 and infrastructure absorbs unused slots"_test = [] {
         auto out = run_fill(TIER_VILLAGE);
         expect(out.ok);
         if (!out.ok) return;
@@ -1307,7 +1309,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
             << "unused economy/missions slots must flow to infrastructure";
     };
 
-    "town board fills to 8 and infrastructure absorbs unused slots"_test = [] {
+    "town board fills to 6 and infrastructure absorbs unused slots"_test = [] {
         auto out = run_fill(TIER_TOWN);
         expect(out.ok);
         if (!out.ok) return;
@@ -1316,7 +1318,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
         expect(out.infra > tier_rules(TIER_TOWN).infra_cap);
     };
 
-    "city board fills to 10 and infrastructure absorbs unused slots"_test = [] {
+    "city board fills to 8 and infrastructure absorbs unused slots"_test = [] {
         auto out = run_fill(TIER_CITY);
         expect(out.ok);
         if (!out.ok) return;
@@ -1328,7 +1330,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
     // -----------------------------------------------------------------------
     // Combat (hunt + ordinary lair + dungeon) hard maximum = half the board.
     // -----------------------------------------------------------------------
-    "village combat is hard-capped at 3"_test = [] {
+    "village combat is hard-capped at 2"_test = [] {
         auto out = run_combat_only(TIER_VILLAGE);
         expect(out.ok);
         if (!out.ok) return;
@@ -1336,7 +1338,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
         expect(out.infra == 0) << "no infrastructure candidate was available";
     };
 
-    "town combat is hard-capped at 4"_test = [] {
+    "town combat is hard-capped at 3"_test = [] {
         auto out = run_combat_only(TIER_TOWN);
         expect(out.ok);
         if (!out.ok) return;
@@ -1344,7 +1346,7 @@ ut::suite<"QuestGenerationTiers"> quest_generation_tiers_suite = [] {
         expect(out.infra == 0);
     };
 
-    "city combat is hard-capped at 5"_test = [] {
+    "city combat is hard-capped at 4"_test = [] {
         auto out = run_combat_only(TIER_CITY);
         expect(out.ok);
         if (!out.ok) return;
@@ -2256,11 +2258,13 @@ ut::suite<"QuestGenerationHandoff"> quest_generation_handoff_suite = [] {
         for (int i = 0; i < 6; ++i) helper.create_monster(shared, I_WOLF, 3);
 
         const int near_start_num = 7200;
+        const QuestTierRules& tier = tier_rules(TIER_VILLAGE);
         const auto prefill_near = [&]() {
             quests = QuestList{};
             int num = near_start_num;
-            for (const int road : { O_ROADN, O_ROADNE, O_ROADSE, O_ROADS, O_ROADSW })
-                make_issued_road_quest(num++, near_mayor->num, near, road);
+            const int roads[] = { O_ROADN, O_ROADNE, O_ROADSE, O_ROADS, O_ROADSW };
+            for (int i = 0; i < tier.active_cap - 1; ++i)
+                make_issued_road_quest(num++, near_mayor->num, near, roads[i]);
         };
         const auto wolf_bounties = [&]() {
             int n = 0;
@@ -2279,7 +2283,6 @@ ut::suite<"QuestGenerationHandoff"> quest_generation_handoff_suite = [] {
         prefill_near();
         helper.run_generate_quests_for_all_mayors();
 
-        const QuestTierRules& tier = tier_rules(TIER_VILLAGE);
         int near_new = 0, far_new = 0;
         set<int> targeted;
         for (const auto& q : quests) {
@@ -2292,9 +2295,9 @@ ut::suite<"QuestGenerationHandoff"> quest_generation_handoff_suite = [] {
                 << "no target may carry two bounties";
         }
         expect(near_new == 1) << "the near mayor posts only his free slot";
-        // Every shared target is Combat, and one category may add at most
-        // max_new_per_category in a pass. The farther mayor therefore takes
-        // two, not his whole per-turn quota of three.
+        // Every shared target is Combat, and one pass adds at most
+        // max_new_per_category and at most new_per_turn, so the farther mayor
+        // takes two.
         const int far_slots = min(tier.new_per_turn, quest_gen().max_new_per_category);
         expect(far_new == far_slots)
             << "the surplus reaches the farther mayor, bounded by the per-category cap";
@@ -2716,11 +2719,12 @@ ut::suite<"QuestGenerationStructures"> quest_generation_structures_suite = [] {
             add_product(r, I_GRAIN, 200);  // one Farm candidate per hex
         }
 
-        // Five pre-existing infrastructure bounties leave the near mayor one slot.
+        // Pre-existing infrastructure bounties leave the near mayor one slot.
         quests = QuestList{};
         int num = 7300;
-        for (const int road : { O_ROADN, O_ROADNE, O_ROADSE, O_ROADS, O_ROADSW })
-            make_issued_road_quest(num++, near_mayor->num, near, road);
+        const int roads[] = { O_ROADN, O_ROADNE, O_ROADSE, O_ROADS, O_ROADSW };
+        for (int i = 0; i < tier_rules(TIER_VILLAGE).active_cap - 1; ++i)
+            make_issued_road_quest(num++, near_mayor->num, near, roads[i]);
 
         helper.run_generate_quests_for_all_mayors();
 

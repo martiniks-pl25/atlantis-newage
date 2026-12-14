@@ -649,12 +649,6 @@ void Game::LogLocalQuestSummary(const LocalQuestSweep& sweep, int turn) const {
 // GenerateTownHallQuestForMayor — starter Town Hall construction bounty.
 // ---------------------------------------------------------------------------
 
-namespace {
-/// Reward for completing the starter Town Hall quest. Fixed by design: the
-/// quest is a nudge to open the notice board, not an income source.
-constexpr int TOWN_HALL_QUEST_TOKENS = 1;
-}
-
 /**
  * @brief Issues the standalone "build the Town Hall" quest for a settlement that has none.
  *
@@ -699,7 +693,7 @@ void Game::GenerateTownHallQuestForMayor(ARegion *city, Unit *mayor) {
     q->num           = questseq++;
     q->scope         = Quest::SCOPE_LOCAL;
     q->subtype       = Quest::LOCAL_BUILD_TOWN_HALL;
-    q->tokens        = TOWN_HALL_QUEST_TOKENS;
+    q->tokens        = ruleset_config().quests.generation.town_hall_tokens;
     q->issuer_unit   = mayor->num;
     q->issuer_region = city->num;
     q->created_turn  = TurnNumber();
@@ -1180,9 +1174,10 @@ static vector<size_t> pick_infrastructure(const vector<QuestCandidate>& candidat
 /**
  * @brief Fills one mayor's ordinary board for this turn.
  *
- * The settlement tier sets the active cap (6/8/10), the per-turn limit (3/3/4),
- * the hard combat ceiling (half the cap) and the soft quota of every other
- * category. All four categories travel through one indexed selection: economy
+ * The settlement tier sets the active cap (4/6/8, two slots below the designed
+ * 6/8/10 while Economy and Missions have no objective), the per-turn limit
+ * (2/2/3), the hard combat ceiling (half the cap) and the soft quota of every
+ * other category. All four categories travel through one indexed selection: economy
  * and missions have no subtype yet, so their slots stay unused and the
  * categories that do have targets fill the board. Overflow is therefore driven
  * by actual availability, not by a hardcoded hand-off.
