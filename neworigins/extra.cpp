@@ -1099,13 +1099,16 @@ void Game::ModifyTablesPerRuleset(void)
     // unit type, so the monster inside receives it. Magic columns (energy/spirit/
     // weather) are set only where they beat the monster's own defence — a 3 lifts
     // a 0 to 1 (max(monster, -2 + bonus), army.cpp); merfolk already have weather
-    // 2 and the kraken's native 5 is above any reasonable bonus, so those stay 0.
+    // 2, so that column stays 0.
     ModifyObjectManpower(O_ISLE,     120, 0, 0, 0);   // pirates (galley-grade)
     ModifyObjectDefence (O_ISLE,     2, 3, 3, 3, 2, 2);
     ModifyObjectManpower(O_OCAVE,    100, 0, 0, 0);   // merfolk
     ModifyObjectDefence (O_OCAVE,    2, 3, 3, 0, 2, 2);
-    ModifyObjectManpower(O_DERELICT,  10, 0, 0, 0);   // kraken (floor 10 so the wording stays plural)
-    ModifyObjectDefence (O_DERELICT, 2, 0, 0, 0, 2, 2);
+    // Trident: the kraken lair bonus was never announced to players, so it is
+    // disabled here. Without protect the lair grants no shelter and is not a
+    // building. Kept commented out for reference.
+    // ModifyObjectManpower(O_DERELICT,  10, 0, 0, 0);   // kraken (floor 10 so the wording stays plural)
+    // ModifyObjectDefence (O_DERELICT, 2, 0, 0, 0, 2, 2);
 
     // Dungeon system — one entrance object used on both sides (surface + inside).
     // See docs/DUNGEON_SYSTEM_DESIGN.md
