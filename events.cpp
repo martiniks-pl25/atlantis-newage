@@ -883,6 +883,25 @@ const char *town_hall_gazette(int quest_num)
     return kTownHallGazette[index];
 }
 
+/**
+ * @brief Renders a delivery completion using the quest ID modulo three, without RNG.
+ * @param quest_num ID of the completed quest.
+ * @param town Issuing settlement's display name.
+ * @param batch The required batch, not the sum of all accepted deliveries.
+ * @return One anonymous Gazette line. Inserted values are never expanded as copy.
+ */
+std::string delivery_gazette(int quest_num, const std::string &town, const std::string &batch)
+{
+    static constexpr const char *copy[][3] = {
+        { "The clerk of ", " has entered ", " in the ledger and struck the notice from the board." },
+        { "On the notice board in ", ", the order for ", " has been marked fulfilled." },
+        { "In ", ", the town stores have received ", ". The mayor's order is closed." },
+    };
+    constexpr int count = sizeof(copy) / sizeof(copy[0]);
+    const auto &line = copy[((quest_num % count) + count) % count];
+    return line[0] + town + line[1] + batch + line[2];
+}
+
 } // namespace
 
 // --- QuestCompletedFact ---
@@ -919,6 +938,10 @@ void QuestCompletedFact::GetEvents(std::list<Event> &events) {
             break;
         case Quest::LOCAL_BUILD_TOWN_HALL:
             text = expand_town(town_hall_gazette(quest_num), settlement);
+            score = 30;
+            break;
+        case Quest::LOCAL_DELIVER:
+            text = delivery_gazette(quest_num, settlement, target_name);
             score = 30;
             break;
         case Quest::LOCAL_BUILD_STRUCTURE: {

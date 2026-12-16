@@ -5,6 +5,7 @@
 #include "astring.h"
 #include "gamedefs.h"
 #include <list>
+#include <optional>
 #include "string_parser.hpp"
 
 class UnitId;
@@ -82,6 +83,7 @@ enum {
     O_QUEST,    // redeem I_BOUNTY tokens at a Town Hall
     O_EXPLORE,  // use a map item (RMAP/TMAP) in current region
     O_CAPITAL,  // designate the city you own a Palace in as your faction capital (Trident)
+    O_DELIVER,  // submit one batch to a local mayor
     NORDERS
 };
 
@@ -103,6 +105,30 @@ enum {
 extern const std::vector<std::string> OrderStrs;
 
 int Parse1Order(const parser::token& token);
+
+/** A single item and declared amount from a DELIVER order. */
+struct DeliverRequest {
+    int amount;
+    int item;
+};
+
+/**
+ * @brief Parses exactly one positive amount and one marketable trade item.
+ * @param args Parser positioned at the arguments after the order keyword.
+ * @return The request, or nullopt for invalid or extra arguments.
+ * @note This helper does not register an order or check game state.
+ */
+[[nodiscard]] std::optional<DeliverRequest> ParseDeliverArgs(parser::string_parser& args);
+
+/**
+ * @brief Determines how many items to debit for one complete delivery.
+ * @param required Published batch size.
+ * @param ordered Amount declared in the order.
+ * @param own_stock Number of items carried by the submitting unit.
+ * @return The published batch size on success, or zero without a complete batch.
+ * @note A declaration above the required size does not raise the stock requirement.
+ */
+[[nodiscard]] int GetDeliveryDebit(int required, int ordered, int own_stock) noexcept;
 
 class Order {
   public:

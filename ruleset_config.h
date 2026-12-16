@@ -235,11 +235,21 @@ struct QuestTierRules {
     int combat_cap   = 3;  ///< hard ceiling: hunt + ordinary lair + dungeon
     int dungeon_cap  = 1;  ///< hard ceiling on the dungeon subset of combat
     int infra_cap    = 1;  ///< soft quota: road / watchtower / inn / structure builds
-    int economy_cap  = 1;  ///< soft quota: economy quests (no subtype implemented yet)
+    int economy_cap  = 1;  ///< soft quota: economy quests
     int missions_cap = 1;  ///< soft quota: mission quests (no subtype implemented yet)
     int domain_min_land    = 20; ///< the domain grows until it holds this many land hexes...
     int domain_max_depth   = 4;  ///< ...or reaches this radius, counted from the city
     int domain_water_limit = 8;  ///< water hexes kept in the domain, closest first
+};
+
+/// Posting and selection rules for one city's trade delivery bounties.
+struct QuestDeliveryRules {
+    std::string_view world; ///< Exact world slug; empty disables posting.
+    int ttl = 6;
+    int tokens = 1;
+    int batch_value = 1000;
+    int fresh_weight = 3;
+    int recent_weight = 1;
 };
 
 /**
@@ -250,11 +260,8 @@ struct QuestTierRules {
  * category leaves unused is available to another — and the active cap equals
  * their sum: 4 / 6 / 8 across the three tiers.
  *
- * The designed partition is 6 / 8 / 10. Economy and Missions have no subtype
- * yet, so the board is capped two slots below it: the Economy quotas stay
- * reserved for the next category, Missions is retired (0) for now. Restore
- * `active_cap`, `new_per_turn`, `combat_cap` and `missions_cap` together once
- * those categories gain objectives.
+ * The designed partition is 6 / 8 / 10. Keep the 4 / 6 / 8 board for the
+ * first Economy objective (deliveries); Missions has no objective or quota yet.
  */
 struct QuestGenerationRules {
     int dungeon_ttl = 12; ///< dungeon TTL ceiling, further cut by the time to closure
@@ -294,6 +301,7 @@ struct QuestGenerationRules {
     std::array<int, 5> infra_group_weights = { 25, 20, 35, 10, 10 };
     int road_search_min = 3;     ///< nearest settlement a road quest may link to
     int road_search_max = 10;    ///< farthest settlement a road quest may link to
+    QuestDeliveryRules delivery;
 };
 
 /// Quest tunables.
@@ -330,6 +338,9 @@ struct QuestRules {
         && r.discount_pct >= 1 && r.discount_pct <= 99
         && g.dungeon_ttl >= 1 && g.hunt_ttl >= 1 && g.lair_ttl >= 1 && g.build_ttl >= 1
         && g.structure_ttl >= 1
+        && g.delivery.ttl >= 1 && g.delivery.tokens >= 1 && g.delivery.batch_value >= 1
+        && g.delivery.recent_weight >= 1 && g.delivery.recent_weight <= g.delivery.fresh_weight
+        && g.delivery.fresh_weight <= 100
         && g.start_depth >= 2
         && g.dungeon_draw_pct >= 0 && g.dungeon_draw_pct <= 100
         && g.dungeon_min_turns_left >= 0

@@ -1,4 +1,5 @@
 #include "orders.h"
+#include "items.h"
 #include "unit.h"
 
 const std::vector<std::string> OrderStrs = {
@@ -74,6 +75,7 @@ const std::vector<std::string> OrderStrs = {
     "quest",
     "explore",
     "capital",
+    "deliver",
 };
 
 
@@ -82,6 +84,25 @@ int Parse1Order(const parser::token& token)
     for (int i = 0; i < NORDERS; i++)
         if (token == OrderStrs[i]) return i;
     return -1;
+}
+
+std::optional<DeliverRequest> ParseDeliverArgs(parser::string_parser& args)
+{
+    const auto amount = args.get_token().get_number();
+    if (!amount || *amount <= 0) return std::nullopt;
+
+    const auto item_token = args.get_token();
+    if (!item_token || args.get_token()) return std::nullopt;
+
+    const int item = parse_giveable_item(item_token, ItemType::NOMARKET | ItemType::NOTRANSPORT);
+    if (item < 0 || !(ItemDefs[item].type & IT_TRADE)) return std::nullopt;
+
+    return DeliverRequest{*amount, item};
+}
+
+int GetDeliveryDebit(int required, int ordered, int own_stock) noexcept
+{
+    return required > 0 && ordered >= required && own_stock >= required ? required : 0;
 }
 
 Order::Order()

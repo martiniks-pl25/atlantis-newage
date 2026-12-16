@@ -15,6 +15,7 @@ enum class AttitudeType;
 #include <set>
 #include <string>
 #include <list>
+#include <vector>
 
 #include "external/nlohmann/json.hpp"
 using json = nlohmann::json;
@@ -276,6 +277,7 @@ class Unit {
         EvictOrder *evictorders;
         SacrificeOrder *sacrificeorders;
         std::list<QuestOrder *> questorders;   // QUEST orders pending for this turn (multiple allowed)
+        std::vector<DeliverRequest> delivery_orders; // One-shot DELIVER requests for this turn
         ExploreOrder *exploreorders; // EXPLORE order pending for this turn
         std::list<AnnihilateOrder *>annihilateorders;
         ARegion *advancefrom;
@@ -283,6 +285,7 @@ class Unit {
         std::list<ExchangeOrder *> exchangeorders;
         std::list<TurnOrder *> turnorders;
         int inTurnBlock;
+        bool repeatingTurnBlock = false; // Syntax checker only
         Order *presentMonthOrders;
         int presentTaxing;
         std::list<TransportOrder *>transportorders;

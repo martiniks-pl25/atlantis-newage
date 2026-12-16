@@ -938,6 +938,7 @@ void Unit::ClearOrders()
     if (monthorders) delete monthorders;
     monthorders = nullptr;
     inTurnBlock = 0;
+    repeatingTurnBlock = false;
     presentTaxing = 0;
     if (presentMonthOrders) delete presentMonthOrders;
     presentMonthOrders = nullptr;
@@ -949,6 +950,7 @@ void Unit::ClearOrders()
     sacrificeorders = nullptr;
     for (const auto qo : questorders) delete qo;
     questorders.clear();
+    delivery_orders.clear();
     if (exploreorders) delete exploreorders;
     exploreorders = nullptr;
 }

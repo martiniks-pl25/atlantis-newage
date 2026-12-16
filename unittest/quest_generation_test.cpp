@@ -8,14 +8,18 @@
 #include "production.h"
 #include "unit.h"
 #include "dungeon.h"
+#include "market.h"
 #include "rng.hpp"
 #include "testhelper.hpp"
+#include "text_report_generator.hpp"
 
 #include <algorithm>
+#include <initializer_list>
 #include <list>
 #include <map>
 #include <queue>
 #include <set>
+#include <sstream>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -3319,5 +3323,454 @@ ut::suite<"QuestConstructionGazette"> quest_construction_gazette_suite = [] {
         expect(oasis.find("Oasis") != string::npos);
         expect(oasis.find(kNoticeTown) != string::npos);
         expect(stables != oasis) << "Stables and Oasis need distinct Gazette lines";
+    };
+};
+
+namespace {
+
+// Only the named trade items can be posted. Restore the shared item table on exit.
+struct ScopedOfferItems {
+    vector<pair<int, int>> old;
+
+    explicit ScopedOfferItems(std::initializer_list<int> offerable) {
+        for (int item = 0; item < NITEMS; ++item) {
+            auto& def = ItemDefs[item];
+            if (!(def.type & IT_TRADE)) continue;
+            old.emplace_back(item, def.flags);
+            if (std::find(offerable.begin(), offerable.end(), item) == offerable.end()) {
+                def.flags |= ItemType::DISABLED;
+            } else {
+                def.flags &= ~(ItemType::DISABLED | ItemType::NOMARKET |
+                               ItemType::CANTGIVE | ItemType::NOTRANSPORT);
+            }
+        }
+    }
+
+    ~ScopedOfferItems() {
+        for (const auto& [item, flags] : old) ItemDefs[item].flags = flags;
+    }
+};
+
+struct DeliveryWorld {
+    UnitTestHelper helper;
+    ARegion *city = nullptr;
+    ARegion *other = nullptr;
+    Unit *mayor = nullptr;
+
+    DeliveryWorld() {
+        helper.initialize_game();
+        helper.setup_turn();
+        helper.game_object().worldId = std::string(quest_gen().delivery.world);
+        city = helper.get_region(0, 0, 0);
+        other = helper.get_region(1, 1, 0);
+        mayor = add_issuer(city);
+    }
+
+    Unit *add_issuer(ARegion *region) {
+        Unit *issuer = make_mayor_site(helper, region, TIER_VILLAGE).second;
+        helper.clear_domain_monsters(region);
+        for (int id : helper.compute_mayor_domain(region)) {
+            ARegion *r = helper.get_regions().GetRegion(id);
+            if (!r) continue;
+            block_infrastructure(helper, r);
+            block_roads(helper, r);
+        }
+        for (const auto market : region->markets) delete market;
+        region->markets.clear();
+        return issuer;
+    }
+
+    void generate() { helper.run_generate_quests_for_all_mayors(); }
+
+    vector<shared_ptr<Quest>> offers(ARegion *issuer) const {
+        vector<shared_ptr<Quest>> out;
+        for (const auto& q : quests)
+            if (q->scope == Quest::SCOPE_LOCAL && q->subtype == Quest::LOCAL_DELIVER &&
+                q->issuer_region == issuer->num) out.push_back(q);
+        return out;
+    }
+};
+
+} // namespace
+
+ut::suite<"QuestGenerationDelivery"> quest_generation_delivery_suite = [] {
+    using namespace ut;
+
+    "Delivery opt-in and market filters use player BUY supply only"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_wine{I_WINE};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        auto& game = w.helper.game_object();
+        auto *supply = new Market(Market::MarketType::M_BUY, I_WINE, 100000, 0, 0, 10000, 0, 20);
+        w.city->markets.push_back(supply);
+        w.city->markets.push_back(new Market(Market::MarketType::M_SELL, I_WINE, 5, 800, 0, 10000, 0, 800));
+
+        for (const char* off : {"none", "arcanum", "delivery-test-other"}) {
+            game.worldId = off;
+            w.generate();
+            expect(w.offers(w.city).empty());
+            expect(game.delivery_offer_history.empty());
+        }
+        game.worldId = std::string(quest_gen().delivery.world);
+        for (int amount : {-1, 1}) {
+            supply->amount = amount;
+            w.generate();
+            expect(w.offers(w.city).empty());
+        }
+        supply->amount = 0;
+        const int flags = ItemDefs[I_WINE].flags;
+        for (const int blocked : {ItemType::DISABLED, ItemType::NOMARKET,
+                                  ItemType::CANTGIVE, ItemType::NOTRANSPORT}) {
+            ItemDefs[I_WINE].flags = flags | blocked;
+            w.generate();
+            expect(w.offers(w.city).empty());
+            expect(game.delivery_offer_history.empty());
+        }
+        ItemDefs[I_WINE].flags = flags;
+        const auto rng_before = rng::generator();
+        w.generate();
+        expect(rng::generator() == rng_before) << "one eligible item needs no draw";
+        const auto offers = w.offers(w.city);
+        expect(offers.size() == 1_ul);
+        if (offers.size() != 1) return;
+        const auto& q = offers.front();
+        expect(q->delivery_item == I_WINE);
+        expect(q->delivery_amount == 13_i) << "base BUY price 80, not a local market price";
+        expect(q->created_turn == w.helper.turn_number());
+        expect(q->expires_turn == q->created_turn + quest_gen().delivery.ttl);
+        expect(q->tokens == quest_gen().delivery.tokens);
+
+        w.generate();
+        expect(w.offers(w.city).size() == 1_ul);
+        expect(game.delivery_offer_history.at(w.city->num) == vector<int>{I_WINE});
+
+        Unit *other_mayor = w.add_issuer(w.other);
+        expect(other_mayor != nullptr);
+        if (!other_mayor) return;
+        w.generate();
+        expect(w.offers(w.city).size() == 1_ul);
+        expect(w.offers(w.other).size() == 1_ul) << "the same item is available to a different city";
+    };
+
+    "Two mayors cannot double-post one good and orphan removal is not expiry"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_wine{I_WINE};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        w.helper.create_building(w.city, nullptr, O_TOWN_HALL);
+        Object *second_hall = w.city->objects.back();
+        second_hall->incomplete = 0;
+        w.helper.spawn_mayor(w.city, second_hall);
+        Unit *second = second_hall->GetOwner();
+        expect(second != nullptr && second != w.mayor);
+        if (!second || second == w.mayor) return;
+        second->items.SetNum(I_CORNUCOPIA, 1);
+
+        w.generate();
+        const auto first = w.offers(w.city);
+        expect(first.size() == 1_ul);
+        if (first.size() != 1) return;
+        Unit *issuer = first.front()->issuer_unit == w.mayor->num ? w.mayor : second;
+        issuer->SetMen(I_LEADERS, 0);
+        w.helper.run_expire_local_quests();
+        expect(w.offers(w.city).empty());
+        w.generate();
+        const auto replacement = w.offers(w.city);
+        expect(replacement.size() == 1_ul);
+        if (replacement.size() != 1) return;
+        expect(replacement.front()->issuer_unit != issuer->num);
+    };
+
+    "Expiry blocks this good in the closing city only through this turn"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_wine{I_WINE};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        w.generate();
+        const auto original = w.offers(w.city);
+        expect(original.size() == 1_ul);
+        if (original.size() != 1) return;
+        for (int i = 0; i < quest_gen().delivery.ttl; ++i) w.helper.setup_turn();
+        const int closing = w.helper.turn_number();
+        expect(original.front()->expires_turn == closing);
+        Unit *other_mayor = w.add_issuer(w.other);
+        expect(other_mayor != nullptr);
+        if (!other_mayor) return;
+        w.helper.run_expire_local_quests();
+        w.generate();
+        expect(w.offers(w.city).empty());
+        expect(w.offers(w.other).size() == 1_ul);
+        expect(w.helper.game_object().delivery_offer_history.at(w.city->num) == vector<int>{I_WINE});
+
+        w.helper.setup_turn();
+        w.generate();
+        const auto repost = w.offers(w.city);
+        expect(repost.size() == 1_ul);
+        if (repost.size() != 1) return;
+        expect(repost.front()->num != original.front()->num);
+        expect(repost.front()->created_turn == closing + 1);
+    };
+
+    "Successful delivery on the expiry turn suppresses reposting that turn"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_wine{I_WINE};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        w.generate();
+        const auto original = w.offers(w.city);
+        expect(original.size() == 1_ul);
+        if (original.size() != 1) return;
+        for (int i = 0; i < quest_gen().delivery.ttl; ++i) w.helper.setup_turn();
+
+        Faction *f = w.helper.create_faction("Supplier");
+        Unit *u = w.helper.create_unit(f, w.city);
+        w.mayor->faction->set_attitude(f->num, AttitudeType::NEUTRAL);
+        u->items.SetNum(I_WINE, 13);
+        stringstream in;
+        in << "#atlantis " << f->num << "\nunit " << u->num << "\nDELIVER 13 WINE\n#end\n";
+        w.helper.parse_orders(f->num, in);
+        w.helper.game_object().RunDeliverOrders();
+        expect(u->items.GetNum(I_BOUNTY) == 1_i);
+        expect(u->items.GetNum(I_WINE) == 0_i);
+
+        w.helper.run_expire_local_quests();
+        w.generate();
+        expect(w.offers(w.city).empty()) << "completion, not expiry, made this product unavailable";
+        w.helper.setup_turn();
+        w.generate();
+        expect(w.offers(w.city).size() == 1_ul);
+    };
+
+    "Delivery keeps a city-local 3 to 1 draw and remembers six distinct issues"_test = [] {
+        DeliveryWorld w;
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        auto& history = w.helper.game_object().delivery_offer_history;
+        const int id = w.city->num;
+        {
+            ScopedOfferItems two_goods{I_WINE, I_SILK};
+            // Leave exactly one slot. With all existing bounties in Infrastructure,
+            // Economy draws first; its RNG call can be checked against the exact roll.
+            for (int seed = 1; seed <= 32; ++seed) {
+                quests = QuestList{};
+                for (int i = 1; i < tier_rules(TIER_VILLAGE).active_cap; ++i)
+                    make_issued_road_quest(9000 + i, w.mayor->num, w.city, O_ROADN);
+                history[id] = {I_WINE};
+                rng::seed_random(seed);
+                const int roll = rng::get_random(4);
+                rng::seed_random(seed);
+                w.generate();
+                const auto picked = w.offers(w.city);
+                expect(picked.size() == 1_ul);
+                if (picked.size() != 1) return;
+                expect(picked.front()->delivery_item == (roll == 0 ? I_WINE : I_SILK)) << seed;
+                expect(count_mayor_quests(w.mayor->num) == tier_rules(TIER_VILLAGE).active_cap);
+            }
+        }
+        quests = QuestList{};
+        history[id] = {I_IVORY, I_WINE, I_PEARL, I_JEWELRY, I_FIGURINES, I_CAVIAR};
+        history[w.other->num] = {I_SILK};
+        {
+            ScopedOfferItems only_wine{I_WINE};
+            w.generate();
+            expect(history[id] == (vector<int>{I_IVORY, I_PEARL, I_JEWELRY, I_FIGURINES, I_CAVIAR, I_WINE}));
+        }
+        {
+            ScopedOfferItems only_spices{I_SPICES};
+            w.generate();
+            expect(history[id] == (vector<int>{I_PEARL, I_JEWELRY, I_FIGURINES, I_CAVIAR, I_WINE, I_SPICES}));
+        }
+        expect(history[w.other->num] == vector<int>{I_SILK});
+    };
+
+    "Only factions that discover the delivery notice see its JSON terms and text"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_wine{I_WINE};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        w.generate();
+        const auto offers = w.offers(w.city);
+        expect(offers.size() == 1_ul);
+        if (offers.size() != 1) return;
+        const int id = offers.front()->num;
+
+        Faction *reader = w.helper.create_faction("Reader");
+        Faction *outsider = w.helper.create_faction("Outsider");
+        w.helper.get_first_unit(outsider)->MoveUnit(w.other->GetDummy());
+        w.helper.run_update_quest_awareness();
+        expect(reader->known_local_quests.contains(id));
+        expect(!outsider->known_local_quests.contains(id));
+        w.helper.setup_reports();
+        const auto report_for = [&](Faction *f) {
+            json report;
+            f->build_json_report(report, &w.helper.game_object(), nullptr);
+            return report;
+        };
+        const auto text_for = [](const json& report) {
+            stringstream out;
+            TextReportGenerator{}.output(out, report, false);
+            return out.str();
+        };
+
+        const auto visible = report_for(reader);
+        const auto hidden = report_for(outsider);
+        const auto& local = visible.at("bounty_quests").at("local");
+        const auto it = std::find_if(local.begin(), local.end(),
+            [id](const json& q) { return q.value("num", -1) == id; });
+        expect(it != local.end());
+        if (it == local.end()) return;
+        expect((*it)["item"] == "WINE");
+        expect((*it)["amount"] == 13);
+        expect((*it)["tokens"] == 1);
+        expect((*it)["expires"]["turn"] == offers.front()->expires_turn);
+        expect((*it)["description"].get<string>().find("before movement") != string::npos);
+        expect(text_for(visible).find("Order: DELIVER 13 WINE\n") != string::npos);
+
+        const auto& hidden_local = hidden.at("bounty_quests").at("local");
+        expect(std::none_of(hidden_local.begin(), hidden_local.end(),
+            [id](const json& q) { return q.value("num", -1) == id || q.contains("item") || q.contains("amount"); }));
+        expect(text_for(hidden).find("Order: DELIVER") == string::npos);
+    };
+
+    "Delivery notices rotate item copy and fallback without reparsing the town"_test = [] {
+        DeliveryWorld w;
+        expect(w.city != nullptr && w.city->town != nullptr);
+        if (!w.city || !w.city->town) return;
+        w.city->town->name = "Testburg {town}";
+        Faction *reader = w.helper.create_faction("Notice reader");
+        w.helper.setup_reports();
+
+        struct Sample {
+            int item;
+            const char *code;
+            vector<string> prefixes;
+        };
+        const Sample samples[] = {
+            {I_WINE, "WINE", {
+                "The guildmaster of Testburg {town} is to be married. The wedding list runs to three pages;",
+                "The vintners of Testburg {town} tested the last cask",
+                "The innkeepers of Testburg {town} counted their casks twice"
+            }},
+            {I_FIGURINES, "FIGU", {
+                "The children of Testburg {town} have been playing",
+                "The tabletop in the common room at Testburg {town} has a game board"
+            }},
+            {I_GEMS, "GEM", {
+                "The guild of jewellers in Testburg {town} has set an exam",
+                "The goldsmith of Testburg {town} has laid out a dozen empty settings"
+            }},
+            {I_TAROTCARDS, "TARO", {
+                "A merchant laid an empty sample box on the council table in Testburg {town}.",
+                "The market clerk of Testburg {town} has left a line open",
+                "There is room on the shelves in Testburg {town}"
+            }}
+        };
+
+        // These report-only fixtures test existing or future trade goods;
+        // the synthetic TARO entry does not change item eligibility.
+        map<int, std::pair<const char *, string>> expected;
+        int first = 120;
+        for (const auto& sample : samples) {
+            for (std::size_t i = 0; i <= sample.prefixes.size(); ++i) {
+                auto q = make_shared<Quest>();
+                q->num = first + static_cast<int>(i);
+                q->scope = Quest::SCOPE_LOCAL;
+                q->subtype = Quest::LOCAL_DELIVER;
+                q->issuer_region = w.city->num;
+                q->delivery_item = sample.item;
+                q->delivery_amount = 13;
+                q->created_turn = 4;
+                q->expires_turn = 10; // Ordinary month: exercise the base notice bank.
+                q->tokens = 1;
+                quests.push_back(q);
+                reader->known_local_quests.insert(q->num);
+                expected.emplace(q->num, std::make_pair(sample.code, sample.prefixes[i % sample.prefixes.size()]));
+            }
+            first += 12; // Start at residue zero for both two- and three-variant sets.
+        }
+
+        json report;
+        reader->build_json_report(report, &w.helper.game_object(), nullptr);
+        const auto& local = report.at("bounty_quests").at("local");
+        expect(local.size() == expected.size());
+        for (const auto& entry : local) {
+            const auto num = entry.at("num").get<int>();
+            const auto it = expected.find(num);
+            expect(it != expected.end()) << num;
+            if (it == expected.end()) continue;
+            const auto description = entry.at("description").get<string>();
+            expect(description.starts_with(it->second.second)) << num;
+            expect(description.find(" to Testburg {town}. Submit a complete batch before movement;") != string::npos);
+            expect(entry.at("item") == it->second.first);
+            expect(entry.at("amount") == 13);
+        }
+    };
+
+    "Delivery season uses the deadline month and keeps the base copy available"_test = [] {
+        DeliveryWorld w;
+        expect(w.city != nullptr && w.city->town != nullptr);
+        if (!w.city || !w.city->town) return;
+        w.city->town->name = "Seasonburg";
+        Faction *reader = w.helper.create_faction("Seasonal notice reader");
+        w.helper.setup_reports();
+        auto &game = w.helper.game_object();
+
+        constexpr int jan = 13;  // January, year 2.
+        constexpr int jul = 19;  // July, year 2.
+        constexpr int aug = 20;
+        const char *fallback = "A merchant laid an empty sample box on the council table in Seasonburg.";
+        struct Sample {
+            int num, item, expires;
+            const char *prefix;
+        };
+        const Sample samples[] = {
+            {123, I_WINE, jan, "The steward of Seasonburg is laying in wine for the winter feast."},
+            {124, I_WINE, jan, "The guildmaster of Seasonburg is to be married."},
+            {127, I_WINE, jul, "The innkeepers of Seasonburg have written a toast for the summer fair."},
+            {131, I_WINE, aug, "The innkeepers of Seasonburg counted their casks twice"},
+            {135, I_WINE,   0, "The guildmaster of Seasonburg is to be married."},
+            {139, I_WINE,  -1, "The vintners of Seasonburg tested the last cask"},
+            {140, I_CHOCOLATE, jan, "The confectioners of Seasonburg mean to make chocolate stars"},
+            {143, I_CHOCOLATE, jul, "The cooks of Seasonburg have offered a prize for the best chocolate cake"},
+            {146, I_ROSES, jul, "The guilds of Seasonburg have promised a wreath of roses"},
+            {149, I_ROSES, jan, "The candlemakers of Seasonburg have begun a run of rose-scented wax"},
+            {150, I_TAROTCARDS, jan, fallback},
+            {153, I_TAROTCARDS, jul, fallback},
+            {156, I_TAROTCARDS, aug, fallback}
+        };
+        for (const auto &sample : samples) {
+            auto q = make_shared<Quest>();
+            q->num = sample.num;
+            q->scope = Quest::SCOPE_LOCAL;
+            q->subtype = Quest::LOCAL_DELIVER;
+            q->issuer_region = w.city->num;
+            q->delivery_item = sample.item;
+            q->delivery_amount = 13;
+            q->created_turn = sample.expires > 0 ? sample.expires - 6 : 1;
+            q->expires_turn = sample.expires;
+            q->tokens = 1;
+            quests.push_back(q);
+            reader->known_local_quests.insert(q->num);
+        }
+        const auto local_report = [&](int year, int month) {
+            game.year = year;
+            game.month = month;
+            json report;
+            reader->build_json_report(report, &game, nullptr);
+            return report.at("bounty_quests").at("local").get<json::array_t>();
+        };
+        const auto december_report = local_report(1, 11);
+        expect(december_report == local_report(2, 0));
+        expect(december_report == local_report(2, 6));
+        for (const auto &sample : samples) {
+            const auto it = std::find_if(december_report.begin(), december_report.end(),
+                [&](const json &entry) { return entry.at("num").get<int>() == sample.num; });
+            expect(it != december_report.end()) << sample.num;
+            if (it == december_report.end()) continue;
+            expect(it->at("description").get<string>().starts_with(sample.prefix)) << sample.num;
+            expect(it->contains("expires") == (sample.expires > 0));
+            if (sample.expires > 0) expect(it->at("expires").at("turn") == sample.expires);
+        }
     };
 };

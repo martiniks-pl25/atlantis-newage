@@ -7,6 +7,7 @@
 #include <iostream>
 #include <fstream>
 #include <filesystem>
+#include <sstream>
 #include <algorithm>
 #include <set>
 #include <string.h>
@@ -338,6 +339,8 @@ int Game::view_map(const std::string& typestr,const std::string& mapfile)
 
 int Game::NewGame()
 {
+    delivery_offer_history.clear();
+    delivery_closed_this_turn.clear();
     factionseq = 1;
     guardfaction = 0;
     monfaction = 0;
@@ -559,6 +562,10 @@ int Game::OpenGame()
         logger::write("Invalid or incomplete dungeon data in game.in.");
         return 0;
     }
+    if (!read_region_history(f, eVersion)) {
+        logger::write("Invalid or incomplete REGION_HISTORY data in game.in.");
+        return 0;
+    }
 
     // Migrate: repair regions missing their O_DUMMY object. An earlier bug left
     // recycled collapsed-dungeon cells without a dummy (the collapse reset cleared
@@ -589,6 +596,13 @@ int Game::OpenGame()
 
 int Game::SaveGame()
 {
+    // Validate the small new trailer before opening the existing output path.
+    std::ostringstream region_history;
+    if (!write_region_history(region_history)) {
+        logger::write("Cannot save invalid REGION_HISTORY data.");
+        return 0;
+    }
+
     ofstream f("game.out", ios::out|ios::ate);
     if (!f.is_open()) return(0);
 
@@ -628,8 +642,9 @@ int Game::SaveGame()
 
     // Write out dungeon instances
     write_dungeons(f);
+    f << region_history.str();
 
-    return(1);
+    return f ? 1 : 0;
 }
 
 void Game::DummyGame()
@@ -1084,7 +1099,8 @@ bool Game::ReadPlayersLine(parser::token& token, parser::string_parser& parser, 
             logger::write("Order: invalid order given for faction "+ to_string(fac->num));
             return true;
         }
-        if (repeating) {
+        // DELIVER validates the marker without adding it to a future template.
+        if (repeating && o != O_DELIVER) {
             u->oldorders.push_back(saved);
         }
         ProcessOrder(o, u, parser, nullptr, repeating);
@@ -1780,6 +1796,7 @@ void Game::WriteWorldEvents() {
 
 void Game::PreProcessTurn()
 {
+    delivery_closed_this_turn.clear();
     month++;
     if (month>11) {
         month = 0;
@@ -4239,4 +4256,147 @@ int Game::CountItem (Faction *fac, int item)
         }
     }
     return all;
+}
+
+namespace {
+
+bool read_delivery_tag(std::istream& f, const char* expected)
+{
+    std::string tag;
+    return (f >> tag) && tag == expected;
+}
+
+bool valid_delivery_item(int item)
+{
+    // An item can be disabled later without rewriting a published objective
+    // or forgetting an earlier offer of that item.
+    return item >= 0 && item < NITEMS && (ItemDefs[item].type & IT_TRADE) != 0;
+}
+
+int read_delivery_item(std::istream& f)
+{
+    std::string tag;
+    if (!(f >> tag)) return -1;
+    const int item = lookup_item(tag);
+    return valid_delivery_item(item) && tag == ItemDefs[item].abr ? item : -1;
+}
+
+bool valid_delivery_region(Game& game, int region)
+{
+    if (region < 0 || static_cast<size_t>(region) >= game.regions.size()) return false;
+    const ARegion* entry = game.regions.GetRegion(region);
+    return entry && entry->num == region;
+}
+
+bool index_delivery_quests(Game& game, std::map<int, Quest*>& active)
+{
+    for (const auto& quest : quests) {
+        if (quest->subtype != Quest::LOCAL_DELIVER) continue;
+        if (quest->scope != Quest::SCOPE_LOCAL || quest->num <= 0 ||
+            !valid_delivery_region(game, quest->issuer_region) ||
+            !active.emplace(quest->num, quest.get()).second) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+bool Game::read_region_history(std::istream& f, ATL_VER engine_version)
+{
+    if (engine_version < REGION_HISTORY_SAVE_VERSION) {
+        delivery_offer_history.clear();
+        return true;
+    }
+
+    int format;
+    int rows;
+    if (!read_delivery_tag(f, "REGION_HISTORY") || !(f >> format) || format != 1 ||
+        !read_delivery_tag(f, "DELIVERY_OFFERS") || !(f >> rows) || rows < 0 ||
+        static_cast<size_t>(rows) > regions.size()) return false;
+
+    decltype(delivery_offer_history) offers;
+    for (int i = 0; i < rows; ++i) {
+        int region;
+        int count;
+        if (!(f >> region >> count) || !valid_delivery_region(*this, region) ||
+            count < 1 || count > MAX_DELIVERY_OFFER_HISTORY || offers.contains(region)) return false;
+        auto& items = offers[region];
+        for (int j = 0; j < count; ++j) {
+            const int item = read_delivery_item(f);
+            if (item < 0 || std::find(items.begin(), items.end(), item) != items.end()) return false;
+            items.push_back(item);
+        }
+    }
+
+    std::map<int, Quest*> active;
+    if (!index_delivery_quests(*this, active) ||
+        !read_delivery_tag(f, "END_DELIVERY_OFFERS") ||
+        !read_delivery_tag(f, "DELIVERY_OBJECTIVES") || !(f >> rows) || rows < 0 ||
+        static_cast<size_t>(rows) != active.size()) return false;
+
+    std::map<int, std::pair<int, int>> objectives;
+    std::set<std::pair<int, int>> active_goods;
+    for (int i = 0; i < rows; ++i) {
+        int quest_num;
+        int amount;
+        if (!(f >> quest_num)) return false;
+        const auto quest = active.find(quest_num);
+        const int item = read_delivery_item(f);
+        if (quest == active.end() || item < 0 || !(f >> amount) || amount <= 0 ||
+            !objectives.emplace(quest_num, std::make_pair(item, amount)).second ||
+            !active_goods.emplace(quest->second->issuer_region, item).second) return false;
+    }
+    if (!read_delivery_tag(f, "END_DELIVERY_OBJECTIVES") ||
+        !read_delivery_tag(f, "END_REGION_HISTORY")) return false;
+    f >> std::ws;
+    if (!f.eof() || f.bad()) return false;
+
+    // Apply the data only after both subsections have been validated.
+    for (const auto& [quest_num, objective] : objectives) {
+        Quest* quest = active.at(quest_num);
+        quest->delivery_item = objective.first;
+        quest->delivery_amount = objective.second;
+    }
+    delivery_offer_history = std::move(offers);
+    return true;
+}
+
+bool Game::write_region_history(std::ostream& f)
+{
+    std::map<int, Quest*> active;
+    if (!index_delivery_quests(*this, active)) return false;
+
+    std::set<std::pair<int, int>> active_goods;
+    for (const auto& entry : active) {
+        const Quest& quest = *entry.second;
+        if (!valid_delivery_item(quest.delivery_item) || quest.delivery_amount <= 0 ||
+            !active_goods.emplace(quest.issuer_region, quest.delivery_item).second) return false;
+    }
+
+    size_t rows = 0;
+    for (const auto& [region, items] : delivery_offer_history) {
+        if (items.empty()) continue;
+        if (!valid_delivery_region(*this, region) || items.size() > MAX_DELIVERY_OFFER_HISTORY) return false;
+        std::set<int> unique;
+        for (const int item : items) {
+            if (!valid_delivery_item(item) || !unique.insert(item).second) return false;
+        }
+        ++rows;
+    }
+
+    f << "REGION_HISTORY 1\n" << "DELIVERY_OFFERS " << rows << '\n';
+    for (const auto& [region, items] : delivery_offer_history) {
+        if (items.empty()) continue;
+        f << region << ' ' << items.size();
+        for (const int item : items) f << ' ' << ItemDefs[item].abr;
+        f << '\n';
+    }
+
+    f << "END_DELIVERY_OFFERS\n" << "DELIVERY_OBJECTIVES " << active.size() << '\n';
+    for (const auto& [quest_num, quest] : active) {
+        f << quest_num << ' ' << ItemDefs[quest->delivery_item].abr
+          << ' ' << quest->delivery_amount << '\n';
+    }
+    f << "END_DELIVERY_OBJECTIVES\n" << "END_REGION_HISTORY\n";
+    return static_cast<bool>(f);
 }

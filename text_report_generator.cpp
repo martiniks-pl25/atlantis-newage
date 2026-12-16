@@ -602,6 +602,10 @@ void TextReportGenerator::output(ostream& f, const json& report, bool show_regio
                 }
 
                 f << wrap_comment(q.value("description", ""));
+                if (q.contains("item") && q.contains("amount")) {
+                    f << ";  Order: DELIVER " << q["amount"].get<int>() << " "
+                      << q["item"].get<string>() << "\n";
+                }
 
                 // Reward + dates.
                 int tok = q.value("tokens", 0);

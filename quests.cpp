@@ -8,6 +8,7 @@
 #include "rng.hpp"
 #include "logger.hpp"
 #include <iterator>
+#include <limits>
 #include <memory>
 
 QuestList quests;
@@ -485,3 +486,108 @@ int QuestList::check_demolish_target(ARegion *r, int building, Unit *u, std::str
     return 0;
 }
 
+std::vector<QuestList::CompletedDelivery> QuestList::resolve_delivery_attempts(
+    ARegion& region, int turn, std::vector<DeliveryAttempt> attempts,
+    std::list<Faction*>& factions)
+{
+    if (attempts.empty()) return {};
+
+    std::set<Unit*> local_units;
+    std::map<int, Unit*> mayors;
+    for (const auto* object : region.objects) {
+        for (auto* unit : object->units) {
+            local_units.insert(unit);
+            if (unit->type == U_MAYOR && unit->GetMen() > 0) {
+                mayors.emplace(unit->num, unit);
+            }
+        }
+    }
+
+    std::erase_if(attempts, [&](const DeliveryAttempt& attempt) {
+        return !local_units.contains(attempt.unit);
+    });
+    std::stable_sort(attempts.begin(), attempts.end(),
+        [](const DeliveryAttempt& left, const DeliveryAttempt& right) {
+            return left.unit->num < right.unit->num;
+        });
+
+    std::map<int, std::shared_ptr<Quest>> active_by_item;
+    for (const auto& quest : quests) {
+        if (quest->scope != Quest::SCOPE_LOCAL || quest->subtype != Quest::LOCAL_DELIVER ||
+            quest->issuer_region != region.num || quest->created_turn >= turn ||
+            quest->expires_turn <= 0 || quest->expires_turn < turn ||
+            quest->delivery_item < 0 || quest->delivery_item >= NITEMS ||
+            !(ItemDefs[quest->delivery_item].type & IT_TRADE) ||
+            quest->delivery_amount <= 0 || quest->tokens <= 0) continue;
+
+        // A malformed duplicate cannot be resolved by the item-only order.
+        const auto [match, inserted] = active_by_item.emplace(quest->delivery_item, quest);
+        if (!inserted) match->second.reset();
+    }
+
+    std::set<std::pair<int, int>> paid;
+    std::map<int, std::shared_ptr<Quest>> successful;
+    for (const auto& attempt : attempts) {
+        Unit& unit = *attempt.unit;
+        if (!unit.IsAlive() || !unit.faction) continue;
+
+        const auto active = active_by_item.find(attempt.request.item);
+        if (active == active_by_item.end() || !active->second) {
+            unit.error("DELIVER: No active delivery quest for that item here.");
+            continue;
+        }
+        const auto& quest = active->second;
+
+        const auto mayor = mayors.find(quest->issuer_unit);
+        if (mayor == mayors.end() || !mayor->second->faction) {
+            unit.error("DELIVER: The issuing mayor is not available here.");
+            continue;
+        }
+        Faction& faction = *unit.faction;
+        if (mayor->second->faction->get_attitude(faction.num) < AttitudeType::NEUTRAL) {
+            unit.error("DELIVER: The mayor refuses to deal with you.");
+            continue;
+        }
+        const auto payment = std::make_pair(quest->num, faction.num);
+        if (paid.contains(payment)) {
+            unit.error("DELIVER: Your faction has already completed this delivery.");
+            continue;
+        }
+
+        const int stock = unit.items.GetNum(quest->delivery_item);
+        const int debit = GetDeliveryDebit(quest->delivery_amount, attempt.request.amount, stock);
+        if (debit == 0) {
+            unit.error("DELIVER: The full batch must be ordered and carried by this unit.");
+            continue;
+        }
+
+        const int token_stock = unit.items.GetNum(I_BOUNTY);
+        const auto debt = faction.quest_debts.find(quest->issuer_region);
+        const int old_debt = debt == faction.quest_debts.end() ? 0 : debt->second;
+        if (token_stock > std::numeric_limits<int>::max() - quest->tokens ||
+            old_debt > std::numeric_limits<int>::max() - quest->tokens) {
+            unit.error("DELIVER: The reward cannot be credited.");
+            continue;
+        }
+
+        unit.items.SetNum(quest->delivery_item, stock - debit);
+        unit.items.SetNum(I_BOUNTY, token_stock + quest->tokens);
+        faction.DiscoverItem(I_BOUNTY, 0, 1);
+        faction.quest_debts[quest->issuer_region] = old_debt + quest->tokens;
+        unit.event("Delivers " + item_string(quest->delivery_item, debit) +
+                   " to the mayor and receives " + item_string(I_BOUNTY, quest->tokens) + ".", "quest");
+
+        paid.insert(payment);
+        successful.emplace(quest->num, quest);
+    }
+
+    // Keep every successful quest open for other eligible factions in this phase.
+    std::vector<CompletedDelivery> completed;
+    completed.reserve(successful.size());
+    for (const auto& [quest_num, quest] : successful) {
+        completed.push_back({quest_num, quest->issuer_region,
+                             quest->delivery_item, quest->delivery_amount});
+        erase_with_cleanup(quest, &factions);
+    }
+    return completed;
+}

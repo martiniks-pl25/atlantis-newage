@@ -20,6 +20,185 @@ ut::suite<"order_parsing"> order_parsing_suite = []
 {
   using namespace ut;
 
+  "DELIVER arguments accept one trade item and a comment"_test = [] {
+    parser::string_parser args("13 wine ; deliver this turn");
+    const auto request = ParseDeliverArgs(args);
+
+    expect(request.has_value());
+    if (!request) return;
+    expect(request->amount == 13_i);
+    expect(request->item == I_WINE);
+  };
+
+  "DELIVER arguments reject invalid amounts, items and extra arguments"_test = [] {
+    for (const char* text : {
+        "", "13", "WINE", "0 WINE", "-1 WINE", "ALL WINE", "13x WINE",
+        "2147483648 WINE", "13 NOT_AN_ITEM", "13 HERB", "13 WINE 8 SILK"
+    }) {
+      parser::string_parser args(text);
+      expect(!ParseDeliverArgs(args).has_value()) << text;
+    }
+  };
+
+  "DELIVER arguments reject trade items that cannot be traded or transported"_test = [] {
+    struct RestoreWineFlags {
+      int flags = ItemDefs[I_WINE].flags;
+      ~RestoreWineFlags() { ItemDefs[I_WINE].flags = flags; }
+    } restore;
+
+    for (const int flag : {
+        ItemType::DISABLED, ItemType::NOMARKET, ItemType::CANTGIVE, ItemType::NOTRANSPORT
+    }) {
+      ItemDefs[I_WINE].flags = flag;
+      parser::string_parser args("13 WINE");
+      expect(!ParseDeliverArgs(args).has_value()) << flag;
+    }
+  };
+
+  "DELIVER debit is the exact batch or nothing"_test = [] {
+    expect(GetDeliveryDebit(13, 12, 20) == 0_i);
+    expect(GetDeliveryDebit(13, 13, 13) == 13_i);
+    expect(GetDeliveryDebit(13, 20, 13) == 13_i);
+    expect(GetDeliveryDebit(13, 20, 20) == 13_i);
+    expect(GetDeliveryDebit(13, 20, 12) == 0_i);
+    expect(GetDeliveryDebit(0, 20, 20) == 0_i);
+    expect(GetDeliveryDebit(-1, 20, 20) == 0_i);
+  };
+
+  "DELIVER queues separate one-shot orders and UNIT clears them"_test = [] {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Supplier");
+    Unit *unit = helper.get_first_unit(faction);
+
+    const auto header = "#atlantis " + std::to_string(faction->num)
+      + "\nunit " + std::to_string(unit->num) + "\n";
+    std::stringstream input(header +
+      " @DeLiVeR 13 WINE\nDELIVER 13 WINE 8 SILK\nDELIVER 20 WINE\nDELIVER 8 SILK\n@WORK\n#end\n");
+    helper.parse_orders(faction->num, input);
+
+    expect(faction->errors.size() == 2_ul);
+    expect(unit->delivery_orders.size() == 2_ul);
+    if (unit->delivery_orders.size() == 2) {
+      expect(unit->delivery_orders[0].amount == 20_i);
+      expect(unit->delivery_orders[0].item == I_WINE);
+      expect(unit->delivery_orders[1].amount == 8_i);
+      expect(unit->delivery_orders[1].item == I_SILK);
+    }
+    expect(unit->oldorders.size() == 1_ul);
+    expect(unit->write_json_orders().dump().find("DELIVER") == std::string::npos);
+
+    std::stringstream replacement(header + "WORK\n#end\n");
+    helper.parse_orders(faction->num, replacement);
+    expect(unit->delivery_orders.empty());
+  };
+
+  "DELIVER remains one-shot in a repeating FORM and in its ordinary TURN"_test = [] {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Supplier");
+    Unit *parent = helper.get_first_unit(faction);
+    std::stringstream input;
+    input << "#atlantis " << faction->num << "\nunit " << parent->num << "\n"
+        "@FORM 1\n@DELIVER 13 WINE\nDELIVER 8 SILK\n"
+        "TURN\n@DELIVER 17 SPIC\nDELIVER 13 WINE\nWORK\nENDTURN\nEND\n#end\n";
+    helper.parse_orders(faction->num, input);
+
+    Unit *child = parent->object->GetUnitAlias(1, faction->num);
+    expect(child != nullptr);
+    if (!child) return;
+    expect(faction->errors.size() == 2_ul);
+    expect(parent->delivery_orders.empty());
+    expect(child->delivery_orders.size() == 1_ul);
+    if (child->delivery_orders.size() == 1)
+      expect(child->delivery_orders.front().item == I_SILK);
+
+    const auto parent_template = parent->write_json_orders().dump();
+    expect(parent_template.find("@FORM 1") != std::string::npos);
+    expect(parent_template.find("WORK") != std::string::npos);
+    expect(parent_template.find("DELIVER") == std::string::npos);
+
+    const auto child_template = child->write_json_orders().dump();
+    const auto delayed = child_template.find("DELIVER 13 WINE");
+    expect(delayed != std::string::npos);
+    if (delayed != std::string::npos)
+      expect(child_template.find("DELIVER 13 WINE", delayed + 1) == std::string::npos);
+    expect(child_template.find("@DELIVER") == std::string::npos);
+    expect(child_template.find("DELIVER 8 SILK") == std::string::npos);
+
+    const auto restored = child->write_json_orders();
+    expect(!restored.empty());
+    if (restored.empty()) return;
+    expect(restored.front().at("order").get<std::string>() == "DELIVER 13 WINE");
+    Unit *next = helper.create_unit(faction, parent->object->region);
+    std::stringstream replay;
+    replay << "#atlantis " << faction->num << "\nunit " << next->num << "\n"
+           << restored.front().at("order").get<std::string>() << "\n#end\n";
+    helper.parse_orders(faction->num, replay);
+    expect(next->delivery_orders.size() == 1_ul);
+    expect(next->write_json_orders().dump().find("DELIVER") == std::string::npos);
+  };
+
+  "Checker and execution reject DELIVER inherited from nested repeating TURNs"_test = [] {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Supplier");
+    Unit *unit = helper.get_first_unit(faction);
+    std::stringstream orders;
+    orders << "#atlantis " << faction->num << " none\nunit " << unit->num << "\n"
+        "@DELIVER 20 WINE\n"
+        "@TURN\nDELIVER 16 WINE\nFORM 2\nTURN\nDELIVER 14 WINE\nWORK\nENDTURN\nEND\nENDTURN\n"
+        "TURN\nFORM 3\n@TURN\nDELIVER 21 WINE\nWORK\nENDTURN\n"
+        "DELIVER 8 SILK\nEND\nDELIVER 13 WINE\nENDTURN\n"
+        "DELIVER 12 WINE\n#end\n";
+
+    std::stringstream check_file;
+    orders_check checker(check_file);
+    std::stringstream checked(orders.str());
+    helper.parse_orders(0, checked, &checker);
+    expect(checker.numerrors == 4_i);
+    expect(check_file.str().find("DELIVER: This order cannot use @") != std::string::npos);
+    expect(checker.dummyUnit.oldorders.empty());
+    expect(checker.dummyUnit.delivery_orders.empty());
+
+    helper.parse_orders(faction->num, orders);
+    expect(faction->errors.size() == 4_ul);
+    expect(unit->delivery_orders.size() == 1_ul);
+    if (unit->delivery_orders.size() == 1)
+      expect(unit->delivery_orders.front().amount == 12_i);
+    const auto future = unit->write_json_orders().dump();
+    expect(future.find("@TURN") != std::string::npos);
+    expect(future.find("WORK") != std::string::npos);
+    expect(future.find("DELIVER 8 SILK") != std::string::npos);
+    expect(future.find("DELIVER 13 WINE") != std::string::npos);
+    for (const char* rejected : {"DELIVER 20", "DELIVER 16", "DELIVER 14", "DELIVER 21", "DELIVER 12"})
+      expect(future.find(rejected) == std::string::npos) << rejected;
+  };
+
+  "GM Order DELIVER is validated before any template recording"_test = [] {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Supplier");
+    Unit *unit = helper.get_first_unit(faction);
+    const auto submit = [&](const std::string& command) {
+      parser::string_parser line("Order: " + std::to_string(unit->num) + " " + command);
+      auto keyword = line.get_token();
+      return helper.game_object().ReadPlayersLine(keyword, line, faction, false);
+    };
+
+    expect(submit("@DELIVER 13 WINE"));
+    expect(unit->oldorders.empty());
+    expect(unit->delivery_orders.empty());
+    expect(faction->errors.size() == 1_ul);
+    expect(submit("DELIVER 13 WINE"));
+    expect(unit->delivery_orders.size() == 1_ul);
+    expect(unit->oldorders.empty());
+  };
+
   "WEAPON order accepts multiple items"_test = [] {
     UnitTestHelper helper;
 

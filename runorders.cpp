@@ -9,6 +9,7 @@
 #include "rng.hpp"
 #include "string_filters.hpp"
 #include <unordered_set>
+#include <utility>
 
 using namespace std;
 
@@ -62,6 +63,8 @@ void Game::RunOrders()
     RunSellOrders();
     logger::write("Running BUY Orders...");
     RunBuyOrders();
+    logger::write("Running DELIVER Orders...");
+    RunDeliverOrders();
     logger::write("Running FORGET Orders...");
     RunForgetOrders();
     logger::write("Mid-Turn Processing...");
@@ -1941,6 +1944,35 @@ void Game::RunBuyOrders()
                 });
                 u->buyorders.clear();
             }
+        }
+    }
+}
+
+void Game::RunDeliverOrders()
+{
+    const int turn = TurnNumber();
+    for (auto *region : regions) {
+        std::vector<QuestList::DeliveryAttempt> attempts;
+        for (const auto *object : region->objects) {
+            for (auto *unit : object->units) {
+                for (const auto& request : unit->delivery_orders) {
+                    attempts.push_back({unit, request});
+                }
+                unit->delivery_orders.clear();
+            }
+        }
+        if (attempts.empty()) continue;
+
+        for (const auto& closed : quests.resolve_delivery_attempts(*region, turn, std::move(attempts), factions)) {
+            delivery_closed_this_turn.emplace(closed.issuer_region, closed.item);
+            // Each batch result is one closed quest, even if several factions were paid.
+            const auto& item = ItemDefs[closed.item];
+            auto *fact = new QuestCompletedFact();
+            fact->subtype = Quest::LOCAL_DELIVER;
+            fact->quest_num = closed.quest_num;
+            fact->settlement = region->town ? region->town->name : region->name;
+            fact->target_name = to_string(closed.amount) + " " + (closed.amount == 1 ? item.name : item.names);
+            RecordFact(fact);
         }
     }
 }

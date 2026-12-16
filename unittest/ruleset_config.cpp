@@ -1,9 +1,11 @@
 #include "ruleset_config.h"
 
-// Stub ruleset: the engine defaults, unchanged.
+// Keep delivery generation off in the existing worlds; its fixtures stamp this slug.
 const RulesetConfig& ruleset_config()
 {
-    static constexpr RulesetConfig config {};
+    static constexpr RulesetConfig config {
+        .quests = { .generation = { .delivery = { .world = "delivery-test" } } },
+    };
     static_assert(valid(config.pirates));
     static_assert(valid(config.quests));
     static_assert(valid(config.dungeons));

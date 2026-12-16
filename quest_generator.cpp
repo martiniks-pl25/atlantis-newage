@@ -8,6 +8,7 @@
 
 #include "game.h"
 #include "gamedata.h"
+#include "market.h"
 #include "quests.h"
 #include "quest_data.h"
 #include "ruleset_config.h"
@@ -205,6 +206,8 @@ static int active_ocean_quests(Game& game, int mayor_num) {
     int count = 0;
     for (const auto& q : quests) {
         if (q->scope != Quest::SCOPE_LOCAL || q->issuer_unit != mayor_num) continue;
+        // A delivery has an issuer but no separate site to count as a water target.
+        if (q->regionnum < 0 || static_cast<size_t>(q->regionnum) >= game.regions.size()) continue;
         ARegion *r = game.regions.GetRegion(q->regionnum);
         if (r && is_water_region(r)) count++;
     }
@@ -303,6 +306,8 @@ struct QuestCandidate {
     bool            is_ocean       = false; // candidate is in a water region
     bool            is_dungeon     = false; // true for LOCAL_LAIR_CLEAR pointing at a dungeon boss
     std::string     dest_name;             // LOCAL_BUILD_ROAD: destination settlement name
+    int             delivery_item   = -1;
+    int             delivery_amount =  0;
 };
 
 /**
@@ -311,13 +316,13 @@ struct QuestCandidate {
  * Kill targets are unique by unit number, which also covers dungeon bosses.
  * Build targets are unique by region and object type; a road type encodes the
  * direction, so two mayors may ask for different directions in one hex but
- * never for the same segment. The kind field keeps a unit number from being
- * confused with an ObjectDefs index.
+ * never for the same segment. Deliveries are unique by issuing region and item.
  */
 struct QuestTargetKey {
-    int region = -1; ///< region holding the kill target or the building site
-    int kind   = 0;  ///< 0 = kill (value is a unit num), 1 = build (value is an object type)
-    int value  = -1; ///< unit number or object type
+    enum Kind { KILL, BUILD, DELIVERY };
+    int region = -1;
+    Kind kind  = KILL;
+    int value  = -1; ///< unit number, object type or item ID
 
     bool operator<(const QuestTargetKey& other) const {
         if (region != other.region) return region < other.region;
@@ -328,8 +333,27 @@ struct QuestTargetKey {
 
 /// Target identity of one candidate.
 static QuestTargetKey target_key(const QuestCandidate& c) {
-    if (c.target) return { c.target_region, 0, c.target->num };
-    return { c.target_region, 1, c.lair_type };
+    if (c.subtype == Quest::LOCAL_DELIVER)
+        return { c.target_region, QuestTargetKey::DELIVERY, c.delivery_item };
+    if (c.target) return { c.target_region, QuestTargetKey::KILL, c.target->num };
+    return { c.target_region, QuestTargetKey::BUILD, c.lair_type };
+}
+
+static bool has_active_delivery_target(int region, int item) {
+    return std::any_of(quests.begin(), quests.end(), [&](const auto& q) {
+        return q->scope == Quest::SCOPE_LOCAL && q->subtype == Quest::LOCAL_DELIVER &&
+               q->issuer_region == region && q->delivery_item == item;
+    });
+}
+
+/// True when an active quest already carries this target.
+static bool is_claimed_target(const QuestTargetKey& key) {
+    switch (key.kind) {
+        case QuestTargetKey::KILL: return is_active_kill_target(key.value);
+        case QuestTargetKey::BUILD: return has_active_build_target(key.region, key.value);
+        case QuestTargetKey::DELIVERY: return has_active_delivery_target(key.region, key.value);
+    }
+    return false;
 }
 
 /// One mayor taking part in a generation pass.
@@ -594,8 +618,13 @@ Game::LocalQuestSweep Game::ExpireLocalQuests() {
             to_erase.emplace_back(q, true);
     }
     for (auto& [q, orphaned] : to_erase) {
-        if (orphaned) sweep.orphaned++;
-        else          sweep.expired++;
+        if (orphaned) {
+            sweep.orphaned++;
+        } else {
+            sweep.expired++;
+            if (q->subtype == Quest::LOCAL_DELIVER && q->delivery_item >= 0)
+                delivery_closed_this_turn.emplace(q->issuer_region, q->delivery_item);
+        }
         quests.erase_with_cleanup(q, &factions);
     }
     return sweep;
@@ -731,6 +760,53 @@ static QuestCandidate take_candidate(vector<QuestCandidate>& pool,
     return c;
 }
 
+static void collect_delivery_candidates(const Game& game, ARegion *city,
+                                        const QuestDeliveryRules& rules, vector<QuestCandidate>& pool) {
+    if (!city->town || rules.world.empty() || game.worldId == "none" ||
+        std::string_view(game.worldId) != rules.world) return;
+
+    constexpr int excluded = ItemType::DISABLED | ItemType::NOMARKET |
+                             ItemType::CANTGIVE | ItemType::NOTRANSPORT;
+    for (int item = 0; item < NITEMS; ++item) {
+        const auto& def = ItemDefs[item];
+        if (!(def.type & IT_TRADE) || (def.flags & excluded) || def.baseprice <= 0 ||
+            game.delivery_closed_this_turn.contains({city->num, item}) ||
+            has_active_delivery_target(city->num, item)) continue;
+        // M_BUY is the player's BUY: amount -1 means unlimited, not zero supply.
+        if (std::any_of(city->markets.begin(), city->markets.end(), [item](const Market *market) {
+            return market->item == item && market->type == Market::MarketType::M_BUY && market->amount != 0;
+        })) continue;
+
+        // SetupTradeMarkets' minimum starting BUY price is baseprice, not the current price.
+        QuestCandidate c{ Quest::LOCAL_DELIVER, city, nullptr, rules.tokens };
+        c.target_region = city->num;
+        c.delivery_item = item;
+        c.delivery_amount = rules.batch_value / def.baseprice +
+                            (rules.batch_value % def.baseprice != 0);
+        pool.push_back(c);
+    }
+}
+
+static QuestCandidate take_delivery_candidate(const Game& game, int issuer_region,
+                                              vector<QuestCandidate>& offers, const QuestDeliveryRules& rules) {
+    size_t chosen = 0;
+    if (offers.size() > 1) {
+        const auto history = game.delivery_offer_history.find(issuer_region);
+        const auto weight = [&](const QuestCandidate& c) {
+            return history != game.delivery_offer_history.end() &&
+                   std::find(history->second.begin(), history->second.end(), c.delivery_item) != history->second.end()
+                   ? rules.recent_weight : rules.fresh_weight;
+        };
+        int total = 0;
+        for (const auto& c : offers) total += weight(c);
+        int roll = rng::get_random(total);
+        while (roll >= weight(offers[chosen])) roll -= weight(offers[chosen++]);
+    }
+    QuestCandidate c = offers[chosen];
+    offers.erase(offers.begin() + static_cast<std::ptrdiff_t>(chosen));
+    return c;
+}
+
 /**
  * @brief Collects every candidate the mayor's domain can offer.
  *
@@ -837,8 +913,10 @@ static vector<QuestCandidate> collect_quest_candidates(Game& game, ARegion *city
                 break;
             }
         }
-        // Future subtypes (LOCAL_DELIVER, etc.) — add a loop here.
     }
+
+    // LOCAL_DELIVER asks for goods in this settlement, not elsewhere in its domain.
+    collect_delivery_candidates(game, city, gen.delivery, pool);
 
     // LOCAL_BUILD_ROAD candidates.
     // BFS finds all settlements at radius road_search_min..road_search_max.
@@ -1017,6 +1095,8 @@ static void create_local_quest(Game& game, const QuestMayorEntry& e,
         ttl = c.is_dungeon ? gen.dungeon_ttl : gen.lair_ttl;
     else if (c.subtype == Quest::LOCAL_BUILD_STRUCTURE)
         ttl = gen.structure_ttl;
+    else if (c.subtype == Quest::LOCAL_DELIVER)
+        ttl = gen.delivery.ttl;
 
     auto q           = make_shared<Quest>();
     q->num           = game.questseq++;
@@ -1033,7 +1113,12 @@ static void create_local_quest(Game& game, const QuestMayorEntry& e,
     // Mayor's settlement name — used in completion event messages.
     std::string mayor_settlement = city->town ? city->town->name : city->name;
 
-    if (c.subtype == Quest::LOCAL_BUILD_ROAD) {
+    if (c.subtype == Quest::LOCAL_DELIVER) {
+        q->regionnum       = -1; // The delivery objective has no separate site.
+        q->delivery_item   = c.delivery_item;
+        q->delivery_amount = c.delivery_amount;
+        q->regionname      = mayor_settlement;
+    } else if (c.subtype == Quest::LOCAL_BUILD_ROAD) {
         q->target     = -1;
         q->regionname = c.dest_name;  // destination settlement (for description)
     } else if (c.subtype == Quest::LOCAL_BUILD_TOWER ||
@@ -1054,6 +1139,12 @@ static void create_local_quest(Game& game, const QuestMayorEntry& e,
     }
 
     quests.push_back(q);
+    if (c.subtype == Quest::LOCAL_DELIVER) {
+        auto& history = game.delivery_offer_history[city->num];
+        std::erase(history, c.delivery_item);
+        history.push_back(c.delivery_item);
+        if (history.size() > MAX_DELIVERY_OFFER_HISTORY) history.erase(history.begin());
+    }
 }
 
 /**
@@ -1174,13 +1265,10 @@ static vector<size_t> pick_infrastructure(const vector<QuestCandidate>& candidat
 /**
  * @brief Fills one mayor's ordinary board for this turn.
  *
- * The settlement tier sets the active cap (4/6/8, two slots below the designed
- * 6/8/10 while Economy and Missions have no objective), the per-turn limit
- * (2/2/3), the hard combat ceiling (half the cap) and the soft quota of every
- * other category. All four categories travel through one indexed selection: economy
- * and missions have no subtype yet, so their slots stay unused and the
- * categories that do have targets fill the board. Overflow is therefore driven
- * by actual availability, not by a hardcoded hand-off.
+ * The settlement tier sets the active cap (4/6/8), the per-turn limit (2/2/3),
+ * the hard combat ceiling and the soft quota of every other category. Economy
+ * can offer deliveries where enabled; Missions has no objective yet. The same
+ * board selection and overflow rules apply to every eligible category.
  *
  * Each category prefers the lowest active/quota ratio. The first round adds at
  * most one quest to every available category; once each has one, later picks
@@ -1345,18 +1433,22 @@ static void issue_quests(Game& game, QuestMayorEntry& e,
             vector<size_t> idx = pick_infrastructure(by_cat[chosen], mayor->num, gen);
             if (idx.empty()) break;
             c = take_candidate(by_cat[chosen], idx);
+        } else if (chosen == Quest::CATEGORY_ECONOMY) {
+            auto& offers = by_cat[chosen];
+            // Two invested mayors in one city can initially propose the same good.
+            std::erase_if(offers, [](const QuestCandidate& offer) {
+                return is_claimed_target(target_key(offer));
+            });
+            if (offers.empty()) continue;
+            c = take_delivery_candidate(game, e.city->num, offers, gen.delivery);
         } else {
-            // Economy and missions have no subtype yet; the generic pick keeps
-            // the same path ready for when they do.
             vector<size_t> idx;
             for (size_t i = 0; i < by_cat[chosen].size(); i++) idx.push_back(i);
             c = take_candidate(by_cat[chosen], idx);
         }
 
-        // Re-check kill target (may have been claimed by an earlier iteration).
-        if (c.target && is_active_kill_target(c.target->num)) continue;
-        // Re-check build target (the same site may have been taken this pass).
-        if (!c.target && has_active_build_target(c.target_region, c.lair_type)) continue;
+        // Re-check targets that may have been claimed earlier in this pass.
+        if (is_claimed_target(target_key(c))) continue;
         // Ocean quest cap: at most 1 per mayor. Ineligible water candidates are
         // filtered before the draw; this is the belt-and-braces check.
         if (c.target && c.is_ocean && e.ocean_active >= 1) continue;
@@ -1518,12 +1610,6 @@ snapshot_target_proposals(const vector<QuestMayorEntry>& mayors) {
              });
     }
     return proposals;
-}
-
-/// True when an active quest already carries this target.
-static bool is_claimed_target(const QuestTargetKey& key) {
-    if (key.kind == 0) return is_active_kill_target(key.value);
-    return has_active_build_target(key.region, key.value);
 }
 
 /**

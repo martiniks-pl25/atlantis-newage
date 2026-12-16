@@ -23,11 +23,14 @@ using json = nlohmann::json;
 #include <set>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 #include <iosfwd>
 
-#define CURRENT_ATL_VER MAKE_ATL_VER(5, 2, 12) // 5.2.12: persistent dungeon names and ID counter
-#define JSON_REPORT_VERSION MAKE_ATL_VER(1, 5, 0) // 1.5.0: dungeon names in room and structure identity
+#define CURRENT_ATL_VER MAKE_ATL_VER(5, 2, 13) // 5.2.13: persisted delivery history and objectives
+inline constexpr ATL_VER REGION_HISTORY_SAVE_VERSION = MAKE_ATL_VER(5, 2, 13);
+inline constexpr int MAX_DELIVERY_OFFER_HISTORY = 6;
+#define JSON_REPORT_VERSION MAKE_ATL_VER(1, 6, 0) // 1.6.0: item and amount on visible delivery bounties
 
 // Object number namespaces: buildings use 1..(FLEET_NUM_START-1), fleets use FLEET_NUM_START+.
 // TODO: raise to 200 on next server restart (update shipseq init and BUILD scan limit together).
@@ -418,6 +421,11 @@ public:
     int nextDungeonId = 1;
     std::set<std::string> usedDungeonNames;
 
+    // Nonempty rows hold up to six distinct item IDs, oldest offer first.
+    std::map<int, std::vector<int>> delivery_offer_history;
+    // (issuer region, item) closed by completion or expiry; never serialized.
+    std::set<std::pair<int, int>> delivery_closed_this_turn;
+
     // Per-turn cache for the pirate map-chance ramp — computed once in
     // UpdateMapChanceRamp() (called from PreProcessTurn()), read by every battle
     // this turn via Game::RunBattle(). See docs/PIRATE_MAP_CHANCE_RAMP_PLAN.md.
@@ -517,6 +525,8 @@ public:
     void ProcessAnnihilateOrder(Unit *u, parser::string_parser& parser, orders_check *checker);
     void ProcessSacrificeOrder(Unit *u, parser::string_parser& parser, orders_check *checker);
     void ProcessQuestOrder(Unit *u, parser::string_parser& parser, orders_check *checker);
+    std::optional<DeliverRequest> ParseDeliveryOrder(
+        Unit *u, parser::string_parser& parser, orders_check *checker, bool repeating);
     void ProcessExploreOrder(Unit *u, parser::string_parser& parser, orders_check *checker);
     void ProcessCapitalOrder(Unit *u, orders_check *checker);
 
@@ -660,6 +670,10 @@ public:
     bool read_dungeons(std::istream &f, bool require_naming);
     void write_dungeons(std::ostream &f);
 
+    // Versioned REGION_HISTORY trailer after the complete dungeon section.
+    bool read_region_history(std::istream& f, ATL_VER engine_version);
+    bool write_region_history(std::ostream& f);
+
     // Processing regions grow after production phase
     void ProcessEconomics();
 
@@ -711,6 +725,7 @@ public:
     void EndGame(Faction *pVictor);
 
     void RunBuyOrders();
+    void RunDeliverOrders();
     void DoBuy(ARegion *, Market *);
     int GetBuyAmount(ARegion *, Market *);
     void RunSellOrders();

@@ -333,6 +333,7 @@ void Game::ParseOrders(int faction, std::istream& f, orders_check *checker)
                         if (!order.empty()) continue;
                     } else {
                         unit->inTurnBlock = 1;
+                        unit->repeatingTurnBlock = repeating;
                         unit->presentMonthOrders = unit->monthorders;
                         unit->monthorders = nullptr;
                         unit->presentTaxing = unit->taxing;
@@ -348,10 +349,24 @@ void Game::ParseOrders(int faction, std::istream& f, orders_check *checker)
                     unit->taxing = unit->presentTaxing;
                     unit->presentTaxing = 0;
                     unit->inTurnBlock = 0;
+                    unit->repeatingTurnBlock = false;
                     if (!checker && unit->former && unit->former->form_repeated)
                         unit->former->oldorders.push_back(order.original());
                 } else
                     parse_error(checker, unit, fac, "ENDTURN: without TURN.");
+                break;
+            case O_DELIVER:
+                if (fac) {
+                    if (unit) {
+                        // The checker visits delayed blocks inline. A FORM child
+                        // inherits any surrounding repeating TURN, not the FORM's own marker.
+                        const Unit *block = checker ? unit : nullptr;
+                        while (block && !block->repeatingTurnBlock) block = block->former;
+                        ProcessOrder(code, unit, order, checker, repeating || block != nullptr);
+                    } else {
+                        parse_error(checker, 0, fac, "Order given without a unit selected.");
+                    }
+                }
                 break;
             default:
                 if (fac) {
@@ -603,6 +618,11 @@ void Game::ProcessOrder(int order, Unit *unit, parser::string_parser& parser, or
         case O_QUEST:
             ProcessQuestOrder(unit, parser, checker);
             break;
+        case O_DELIVER: {
+            const auto request = ParseDeliveryOrder(unit, parser, checker, repeating);
+            if (request && !checker) unit->delivery_orders.push_back(*request);
+            break;
+        }
         case O_EXPLORE:
             ProcessExploreOrder(unit, parser, checker);
             break;
@@ -1940,6 +1960,12 @@ std::string Game::ProcessTurnOrder(Unit *unit, istream& f, orders_check *checker
     int turnDepth = 1;
     int turnLast = 1;
     int formDepth = 0;
+    // The outermost repeating TURN makes all of its descendants repeat.
+    int repeatingDepth = repeat ? 1 : 0;
+    const auto close_turn = [&] {
+        if (repeatingDepth == turnDepth) repeatingDepth = 0;
+        return --turnDepth;
+    };
     TurnOrder *tOrder = new TurnOrder;
     tOrder->repeating = repeat;
 
@@ -1953,8 +1979,7 @@ std::string Game::ProcessTurnOrder(Unit *unit, istream& f, orders_check *checker
             order = "#end";
         }
 
-        // In order to allow @endturn to work the same as endturn we need to check for and eat the possible @
-        std::ignore = order.get_at(); // we don't care about whether it was set or not, so just ignore the return value
+        const bool line_repeats = order.get_at();
         auto token = order.get_token();
 
         if (token) {
@@ -1966,6 +1991,7 @@ std::string Game::ProcessTurnOrder(Unit *unit, istream& f, orders_check *checker
                         break;
                     }
                     turnDepth++;
+                    if (line_repeats && !repeatingDepth) repeatingDepth = turnDepth;
                     tOrder->turnOrders.push_back(order.original());
                     turnLast = 1;
                     break;
@@ -1985,7 +2011,7 @@ std::string Game::ProcessTurnOrder(Unit *unit, istream& f, orders_check *checker
                             break;
                         } else {
                             parse_error(checker, unit, 0, "TURN: without ENDTURN.");
-                            if (!--turnDepth) {
+                            if (!close_turn()) {
                                 unit->turnorders.push_back(tOrder);
                                 return order.original();
                             }
@@ -2011,11 +2037,16 @@ std::string Game::ProcessTurnOrder(Unit *unit, istream& f, orders_check *checker
                     if (!turnLast) {
                         parse_error(checker, unit, 0, "ENDTURN: without TURN.");
                     } else {
-                        if (--turnDepth)
+                        if (close_turn())
                             tOrder->turnOrders.push_back(order.original());
                         turnLast = 0;
                     }
                     break;
+                case O_DELIVER:
+                    if (ParseDeliveryOrder(unit, order, checker, line_repeats || repeatingDepth != 0))
+                        tOrder->turnOrders.push_back(order.original());
+                    // Keep a valid one-shot delay, but never mirror it into a repeating FORM.
+                    continue;
                 default:
                     tOrder->turnOrders.push_back(order.original());
                     break;
@@ -2879,6 +2910,20 @@ void Game::ProcessQuestOrder(Unit *unit, parser::string_parser& parser, orders_c
     // Multiple QUEST orders per unit are allowed; each is a separate redemption
     // (own amount and reward category), processed in order in RunQuestOrders.
     unit->questorders.push_back(order);
+}
+
+std::optional<DeliverRequest> Game::ParseDeliveryOrder(
+    Unit *unit, parser::string_parser& parser, orders_check *checker, bool repeating)
+{
+    if (repeating) {
+        parse_error(checker, unit, nullptr, "DELIVER: This order cannot use @ or be inside a repeating TURN.");
+        return std::nullopt;
+    }
+    const auto request = ParseDeliverArgs(parser);
+    if (!request) {
+        parse_error(checker, unit, nullptr, "DELIVER: Expected one positive quantity and one trade item.");
+    }
+    return request;
 }
 
 void Game::ProcessSacrificeOrder(Unit *unit, parser::string_parser& parser, orders_check *checker)

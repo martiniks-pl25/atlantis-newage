@@ -10,7 +10,12 @@
 #include "quests.h"
 #include "quest_data.h"
 #include "items.h"
+#include "market.h"
+#include "rng.hpp"
 #include "testhelper.hpp"
+#include <algorithm>
+#include <iterator>
+#include <sstream>
 
 namespace ut = boost::ut;
 using namespace std;
@@ -104,12 +109,401 @@ shared_ptr<Quest> make_inn_quest(int regionnum, int issuer_region, int tokens,
     return q;
 }
 
+// Inject a delivery quest without enabling generation, parsing or turn processing.
+shared_ptr<Quest> make_delivery_quest(int quest_num, Unit* mayor, ARegion* region,
+                                      int item, int amount)
+{
+    auto quest = make_shared<Quest>();
+    quest->num = quest_num;
+    quest->scope = Quest::SCOPE_LOCAL;
+    quest->subtype = Quest::LOCAL_DELIVER;
+    quest->tokens = 1;
+    quest->issuer_unit = mayor->num;
+    quest->issuer_region = region->num;
+    quest->created_turn = 10;
+    quest->expires_turn = 16;
+    quest->delivery_item = item;
+    quest->delivery_amount = amount;
+    quests.push_back(quest);
+    return quest;
+}
+
+Unit* make_delivery_mayor(UnitTestHelper& helper, ARegion* region)
+{
+    Faction* issuer = helper.create_faction("Delivery issuer");
+    issuer->defaultattitude = AttitudeType::NEUTRAL;
+    Unit* mayor = helper.create_unit(issuer, region);
+    mayor->type = U_MAYOR;
+    return mayor;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
 
 ut::suite<"QuestCompletion"> quest_completion_suite = [] {
     using namespace ut;
+
+    "DELIVER pays each eligible faction once, including on the expiry turn"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion* region = helper.get_region(0, 0, 0);
+        Unit* mayor = make_delivery_mayor(helper, region);
+        Faction* first = helper.create_faction("First suppliers");
+        Faction* second = helper.create_faction("Second suppliers");
+        Unit* understocked = helper.create_unit(first, region);
+        Unit* winner = helper.create_unit(first, region);
+        Unit* other = helper.create_unit(second, region);
+
+        understocked->items.SetNum(I_WINE, 12);
+        winner->items.SetNum(I_WINE, 26);
+        other->items.SetNum(I_WINE, 13);
+        const auto quest = make_delivery_quest(2001, mayor, region, I_WINE, 13);
+        first->known_local_quests.insert(quest->num);
+
+        const auto completed = quests.resolve_delivery_attempts(*region, 16, {
+            {winner, {30, I_WINE}}, {other, {20, I_WINE}},
+            {understocked, {13, I_WINE}}, {winner, {30, I_WINE}}
+        }, helper.game_object().factions);
+
+        expect(completed.size() == 1_ul);
+        if (completed.size() == 1) {
+            expect(completed.front().quest_num == quest->num);
+            expect(completed.front().issuer_region == region->num);
+            expect(completed.front().item == I_WINE);
+            expect(completed.front().amount == 13_i);
+        }
+        expect(quests.size() == 0_ul);
+        expect(!first->known_local_quests.contains(quest->num));
+        expect(understocked->items.GetNum(I_WINE) == 12_i);
+        expect(understocked->items.GetNum(I_BOUNTY) == 0_i);
+        expect(winner->items.GetNum(I_WINE) == 13_i);
+        expect(winner->items.GetNum(I_BOUNTY) == 1_i);
+        expect(other->items.GetNum(I_WINE) == 0_i);
+        expect(other->items.GetNum(I_BOUNTY) == 1_i);
+        expect(first->quest_debts[region->num] == 1_i);
+        expect(second->quest_debts[region->num] == 1_i);
+    };
+
+    "DELIVER picks the lowest eligible unit and resolves distinct goods independently"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion* region = helper.get_region(0, 0, 0);
+        Unit* mayor = make_delivery_mayor(helper, region);
+        Faction* faction = helper.create_faction("Suppliers");
+        Unit* lower = helper.create_unit(faction, region);
+        Unit* higher = helper.create_unit(faction, region);
+
+        lower->items.SetNum(I_WINE, 26);
+        lower->items.SetNum(I_SILK, 8);
+        higher->items.SetNum(I_WINE, 13);
+        make_delivery_quest(2002, mayor, region, I_WINE, 13);
+        make_delivery_quest(2003, mayor, region, I_SILK, 8);
+
+        const auto completed = quests.resolve_delivery_attempts(*region, 11, {
+            {higher, {13, I_WINE}}, {lower, {12, I_WINE}},
+            {lower, {13, I_WINE}}, {lower, {8, I_SILK}}
+        }, helper.game_object().factions);
+
+        expect(completed.size() == 2_ul);
+        expect(quests.size() == 0_ul);
+        expect(lower->items.GetNum(I_WINE) == 13_i);
+        expect(lower->items.GetNum(I_SILK) == 0_i);
+        expect(lower->items.GetNum(I_BOUNTY) == 2_i);
+        expect(higher->items.GetNum(I_WINE) == 13_i);
+        expect(higher->items.GetNum(I_BOUNTY) == 0_i);
+        expect(faction->quest_debts[region->num] == 2_i);
+    };
+
+    "DELIVER does not debit outsiders, hostile factions or unavailable quests"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion* region = helper.get_region(0, 0, 0);
+        ARegion* elsewhere = helper.get_region(1, 1, 0);
+        Unit* mayor = make_delivery_mayor(helper, region);
+        Faction* faction = helper.create_faction("Suppliers");
+        Unit* local = helper.create_unit(faction, region);
+        Unit* nonlocal = helper.create_unit(faction, elsewhere);
+        local->items.SetNum(I_WINE, 13);
+        nonlocal->items.SetNum(I_WINE, 13);
+        make_delivery_quest(2004, mayor, region, I_WINE, 13);
+        auto& factions = helper.game_object().factions;
+
+        expect(quests.resolve_delivery_attempts(*region, 11, {{nonlocal, {13, I_WINE}}}, factions).empty());
+        expect(quests.resolve_delivery_attempts(*region, 10, {{local, {13, I_WINE}}}, factions).empty());
+        expect(quests.resolve_delivery_attempts(*region, 17, {{local, {13, I_WINE}}}, factions).empty());
+
+        mayor->faction->set_attitude(faction->num, AttitudeType::HOSTILE);
+        expect(quests.resolve_delivery_attempts(*region, 16, {{local, {13, I_WINE}}}, factions).empty());
+
+        mayor->faction->set_attitude(faction->num, AttitudeType::NEUTRAL);
+        mayor->SetMen(I_LEADERS, 0);
+        make_delivery_mayor(helper, region);
+        expect(quests.resolve_delivery_attempts(*region, 16, {{local, {13, I_WINE}}}, factions).empty());
+
+        expect(local->items.GetNum(I_WINE) == 13_i);
+        expect(local->items.GetNum(I_BOUNTY) == 0_i);
+        expect(nonlocal->items.GetNum(I_WINE) == 13_i);
+        expect(nonlocal->items.GetNum(I_BOUNTY) == 0_i);
+        expect(!faction->quest_debts.contains(region->num));
+        expect(quests.size() == 1_ul);
+    };
+
+    "DELIVER adds one anonymous Gazette story for a closed quest, not for each supplier"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto& game = helper.game_object();
+        ARegion *city = helper.get_region(0, 0, 0);
+        Unit *mayor = make_delivery_mayor(helper, city);
+        Faction *first = helper.create_faction("First suppliers");
+        Faction *second = helper.create_faction("Second suppliers");
+        Unit *a = helper.create_unit(first, city);
+        Unit *b = helper.create_unit(second, city);
+        a->items.SetNum(I_WINE, 26);
+        b->items.SetNum(I_WINE, 13);
+        a->items.SetNum(I_SILK, 8);
+        a->delivery_orders = {{20, I_WINE}, {20, I_WINE}, {7, I_SILK}};
+        b->delivery_orders = {{13, I_WINE}};
+
+        const int turn = helper.turn_number();
+        const auto wine = make_delivery_quest(2012, mayor, city, I_WINE, 13);
+        const auto silk = make_delivery_quest(2013, mayor, city, I_SILK, 8);
+        const auto spices = make_delivery_quest(2014, mayor, city, I_SPICES, 17);
+        for (const auto& quest : {wine, silk, spices}) {
+            quest->created_turn = turn - 1;
+            quest->expires_turn = turn + 1;
+        }
+        spices->expires_turn = turn;
+
+        game.RunDeliverOrders();
+        helper.run_expire_local_quests();
+        expect(a->items.GetNum(I_BOUNTY) == 1_i);
+        expect(b->items.GetNum(I_BOUNTY) == 1_i);
+        expect(a->items.GetNum(I_SILK) == 8_i);
+        expect(std::find(quests.begin(), quests.end(), wine) == quests.end());
+        expect(std::find(quests.begin(), quests.end(), spices) == quests.end());
+        expect(quests.size() == 1_ul && std::find(quests.begin(), quests.end(), silk) != quests.end());
+
+        const auto newspaper = json::parse(game.events->WriteJSON("Testworld", "January", 1, {}));
+        const auto& stories = newspaper.at("events");
+        expect(stories.size() == 1_ul) << "one completion, no story from rejection or expiry";
+        if (stories.size() != 1) return;
+        expect(stories.front().at("category") == "quest_completed");
+        const auto text = stories.front().at("text").get<std::string>();
+        const std::string settlement = city->town ? city->town->name : city->name;
+        expect(text.find(settlement) != std::string::npos);
+        expect(text.find("13 wine") != std::string::npos);
+        expect(text.find("26 wine") == std::string::npos);
+        expect(text.find("First suppliers") == std::string::npos);
+        expect(text.find("Second suppliers") == std::string::npos);
+    };
+
+    "Delivery Gazette rotates three variants without RNG or recursive expansion"_test = [] {
+        const auto before_rng = rng::generator();
+        std::vector<std::string> lines;
+        for (int id : {21, 22, 23, 24}) {
+            QuestCompletedFact fact;
+            fact.subtype = Quest::LOCAL_DELIVER;
+            fact.quest_num = id;
+            fact.settlement = "Test {batch}";
+            fact.target_name = "13 wine";
+            std::list<Event> stories;
+            fact.GetEvents(stories);
+            expect(stories.size() == 1_ul);
+            if (stories.size() != 1) return;
+            expect(stories.front().category == EVENT_QUEST_COMPLETED);
+            expect(stories.front().text.find("Test {batch}") != std::string::npos);
+            expect(stories.front().text.find("13 wine") != std::string::npos);
+            lines.push_back(stories.front().text);
+        }
+        expect(lines[0] != lines[1] && lines[0] != lines[2] && lines[1] != lines[2]);
+        expect(lines[0] == lines[3]);
+        expect(rng::generator() == before_rng);
+    };
+
+    "BUY supplies DELIVER and QUEST spends exactly one reward in the same turn"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion *city = helper.get_region(0, 0, 0);
+        Unit *mayor = make_delivery_mayor(helper, city);
+        helper.create_building(city, mayor, O_TOWN_HALL);
+        mayor->object->incomplete = 0;
+        mayor->SetMoney(500);
+
+        Faction *faction = helper.create_faction("Suppliers");
+        Unit *buyer = helper.get_first_unit(faction);
+        buyer->MoveUnit(city->GetDummy());
+        buyer->SetMoney(8000);
+        city->markets.insert(city->markets.begin(),
+            new Market(Market::MarketType::M_BUY, I_WINE, 80, 26, 0, 10000, 13, 26));
+
+        // The notices are fixture data until the generator is implemented.
+        const auto quest = make_delivery_quest(2010, mayor, city, I_WINE, 13);
+        quest->created_turn = helper.turn_number() - 1;
+        quest->expires_turn = helper.turn_number() + 5;
+        std::stringstream input;
+        input << "#atlantis " << faction->num << "\nunit " << buyer->num << "\n"
+            "QUEST 1 RESOURCE\nDELIVER 26 WINE\nBUY 26 WINE\nDELIVER 26 WINE\n#end\n";
+        helper.parse_orders(faction->num, input);
+        expect(buyer->items.GetNum(I_WINE) == 0_i);
+        expect(buyer->items.GetNum(I_BOUNTY) == 0_i);
+        helper.run_orders_in_memory();
+
+        expect(buyer->items.GetNum(I_WINE) == 13_i);
+        expect(buyer->items.GetNum(I_BOUNTY) == 0_i);
+        expect(buyer->items.GetNum(I_MITHRIL) > 0);
+        expect(!faction->quest_debts.contains(city->num));
+        expect(std::find(quests.begin(), quests.end(), quest) == quests.end());
+        expect(buyer->delivery_orders.empty());
+        expect(buyer->write_json_orders().dump().find("DELIVER") == std::string::npos);
+
+        const auto event_index = [&](const std::string& prefix) {
+            const auto found = std::find_if(faction->events.begin(), faction->events.end(),
+                [&](const auto& event) { return event.unit == buyer && event.message.starts_with(prefix); });
+            return std::distance(faction->events.begin(), found);
+        };
+        const auto buy = event_index("Buys ");
+        const auto deliver = event_index("Delivers ");
+        const auto redeem = event_index("Turns in 1 Bounty Token");
+        expect(buy < deliver && deliver < redeem);
+        expect(redeem < std::distance(faction->events.begin(), faction->events.end()));
+    };
+
+    "Arrival by MOVE is too late and DELIVER never carries to the next turn"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion *city = helper.get_region(0, 0, 0);
+        ARegion *origin = city->neighbors[D_SOUTH];
+        expect(origin && origin != city && origin->neighbors[D_NORTH] == city);
+        if (!origin || origin == city || origin->neighbors[D_NORTH] != city) return;
+
+        Unit *mayor = make_delivery_mayor(helper, city);
+        mayor->SetMoney(500);
+        Faction *faction = helper.create_faction("Suppliers");
+        Unit *courier = helper.get_first_unit(faction);
+        courier->MoveUnit(origin->GetDummy());
+        courier->SetMen(I_LEADERS, 5);
+        courier->SetMoney(5000);
+        courier->items.SetNum(I_WINE, 13);
+        const auto quest = make_delivery_quest(2011, mayor, city, I_WINE, 13);
+        quest->created_turn = helper.turn_number() - 1;
+        quest->expires_turn = helper.turn_number() + 5;
+
+        std::stringstream input;
+        input << "#atlantis " << faction->num << "\nunit " << courier->num << "\n"
+            "MOVE N\nDELIVER 13 WINE\n#end\n";
+        helper.parse_orders(faction->num, input);
+        helper.run_orders_in_memory();
+
+        expect(courier->object->region == city);
+        expect(courier->items.GetNum(I_WINE) == 13_i);
+        expect(courier->items.GetNum(I_BOUNTY) == 0_i);
+        expect(!faction->quest_debts.contains(city->num));
+        expect(std::find(quests.begin(), quests.end(), quest) != quests.end());
+        expect(courier->delivery_orders.empty());
+        expect(courier->write_json_orders().dump().find("DELIVER") == std::string::npos);
+
+        helper.setup_turn();
+        helper.run_orders_in_memory();
+        expect(courier->items.GetNum(I_WINE) == 13_i);
+        expect(courier->items.GetNum(I_BOUNTY) == 0_i);
+        expect(std::find(quests.begin(), quests.end(), quest) != quests.end());
+    };
+
+    "Delivery history round-trips stable codes and published objectives"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto& game = helper.game_object();
+        ARegion* region = helper.get_region(0, 0, 0);
+        const int other_region = helper.get_region(1, 1, 0)->num;
+        Unit* mayor = make_delivery_mayor(helper, region);
+        make_delivery_quest(2001, mayor, region, I_WINE, 13);
+        const std::vector<int> offers{
+            I_WINE, I_SILK, I_SPICES, I_JEWELRY, I_PERFUME, I_IVORY
+        };
+        game.delivery_offer_history[region->num] = offers;
+        game.delivery_offer_history[other_region] = {};
+
+        std::stringstream save;
+        quests.write_quests(save);
+        expect(game.write_region_history(save));
+        expect(save.str().find("DELIVERY_OBJECTIVES 1\n2001 WINE 13\n") != std::string::npos);
+
+        game.delivery_offer_history.clear();
+        expect(quests.read_quests(save, CURRENT_ATL_VER) == 1_i);
+        expect(quests.size() == 1_ul);
+        if (quests.size() != 1) return;
+        const auto restored = *quests.begin();
+        expect(restored->delivery_item == -1_i);
+
+        struct RestoreWineFlags {
+            int flags = ItemDefs[I_WINE].flags;
+            ~RestoreWineFlags() { ItemDefs[I_WINE].flags = flags; }
+        } restore;
+        ItemDefs[I_WINE].flags |= ItemType::DISABLED;
+        expect(game.read_region_history(save, CURRENT_ATL_VER));
+        expect(restored->delivery_item == I_WINE);
+        expect(restored->delivery_amount == 13_i);
+        expect(restored->tokens == 1_i);
+        expect(restored->expires_turn == 16_i);
+        expect((game.delivery_offer_history[region->num] == offers));
+        expect(!game.delivery_offer_history.contains(other_region));
+    };
+
+    "Legacy saves do not require a region history section"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        auto& game = helper.game_object();
+        game.delivery_offer_history[0] = {I_WINE};
+        std::istringstream legacy;
+        expect(game.read_region_history(legacy, MAKE_ATL_VER(5, 2, 12)));
+        expect(game.delivery_offer_history.empty());
+        std::istringstream missing;
+        expect(!game.read_region_history(missing, CURRENT_ATL_VER));
+    };
+
+    "A malformed region history cannot publish partial delivery data"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto& game = helper.game_object();
+        ARegion* region = helper.get_region(0, 0, 0);
+        const auto quest = make_delivery_quest(2001, make_delivery_mayor(helper, region),
+                                               region, I_WINE, 13);
+        game.delivery_offer_history[region->num] = {I_SILK};
+        const auto before = game.delivery_offer_history;
+        const std::string id = std::to_string(region->num);
+        const std::string head = "REGION_HISTORY 1\nDELIVERY_OFFERS 1\n";
+        const std::string objectives = "END_DELIVERY_OFFERS\nDELIVERY_OBJECTIVES ";
+
+        for (const auto& malformed : {
+            std::string("REGION_HISTORY 2\n"),
+            head + id + " 7 WINE\n",
+            head + std::to_string(game.regions.size()) + " 1 WINE\n",
+            head + id + " 2 WINE WINE\n",
+            head + id + " 1 UNKNOWN\n",
+            "REGION_HISTORY 1\nDELIVERY_OFFERS 2\n" + id + " 1 WINE\n" + id + " 1 SILK\n",
+            head + id + " 1 WINE\n" + objectives + "0\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
+            head + id + " 1 WINE\n" + objectives + "1\n9999 WINE 13\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
+            head + id + " 1 WINE\n" + objectives + "1\n2001 WINE 0\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
+            head + id + " 1 WINE\n" + objectives + "1\n2001 WINE -1\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
+            head + id + " 1 WINE\n" + objectives + "1\n2001 WINE 22\nEND_DELIVERY_OBJECTIVES\n",
+            head + id + " 1 WINE\n" + objectives + "1\n2001 WINE 22\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\nEXTRA\n"
+        }) {
+            std::istringstream input(malformed);
+            expect(!game.read_region_history(input, CURRENT_ATL_VER));
+            expect((game.delivery_offer_history == before));
+            expect(quest->delivery_item == I_WINE);
+            expect(quest->delivery_amount == 13_i);
+        }
+    };
 
     // -----------------------------------------------------------------------
     // Test 1: check_kill_target — injects I_BOUNTY into spoils and erases quest

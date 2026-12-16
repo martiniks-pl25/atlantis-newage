@@ -613,6 +613,8 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
     if (Globals->FOOD_ITEMS_EXIST)
         f << enclose("li", true) << url("#consume", "consume") << '\n' << enclose("li", false);
     f << enclose("li", true) << url("#declare", "declare") << '\n' << enclose("li", false);
+    if (Globals->TOWNS_EXIST)
+        f << enclose("li", true) << url("#deliver", "deliver") << '\n' << enclose("li", false);
     f << enclose("li", true) << url("#describe", "describe") << '\n' << enclose("li", false);
     f << enclose("li", true) << url("#destroy", "destroy") << '\n' << enclose("li", false);
     if (qm_exist)
@@ -4397,6 +4399,32 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
       << "DECLARE DEFAULT friendly\n"
       << example_end();
 
+    if (Globals->TOWNS_EXIST) {
+        f << enclose(class_tag("div", "rule"), true) << '\n' << enclose("div", false);
+        f << anchor("deliver") << '\n';
+        f << enclose("h4", true) << "DELIVER &lt;quantity&gt; &lt;item&gt;\n" << enclose("h4", false);
+        f << enclose("p", true)
+          << "Where delivery bounties are offered, use DELIVER to turn in goods for the reward shown on the Bounty Board. "
+          << "Specify one kind of trade good per order. Your unit must be in the issuing settlement's region; "
+          << "it does not have to enter the Town Hall. The issuing mayor must be alive and regard your faction "
+          << "as at least NEUTRAL.\n"
+          << enclose("p", false);
+        f << enclose("p", true)
+          << "Both the quantity you specify and your unit's own stock must cover the whole batch. "
+          << "You may specify a larger quantity, but only the required batch is taken. "
+          << "Partial deliveries are not accepted.\n"
+          << enclose("p", false);
+        f << enclose("p", true)
+          << "DELIVER is a one-time order. Do not prefix it with @ or put it inside a repeating @TURN block. "
+          << "The expiry turn shown on the notice is the last turn you can deliver. "
+          << "DELIVER runs after " << url("#buy", "BUY") << " and before " << url("#quest", "QUEST")
+          << " token redemption and movement.\n"
+          << enclose("p", false);
+        f << example_start("The notice asks for 13 WINE. This order delivers 13 WINE, not 20.")
+          << "DELIVER 20 WINE\n"
+          << example_end();
+    }
+
     f << enclose(class_tag("div", "rule"), true) << '\n' << enclose("div", false);
     f << anchor("describe") << '\n';
     f << enclose("h4", true) << "DESCRIBE UNIT [new description]\n" << enclose("h4", false);
@@ -5639,6 +5667,10 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("li", true) << url("#sell", "SELL") << " orders are processed.\n" << enclose("li", false);
     }
     f << enclose("li", true) << url("#buy", "BUY") << " orders are processed.\n" << enclose("li", false);
+    if (Globals->TOWNS_EXIST) {
+        f << enclose("li", true) << url("#deliver", "DELIVER")
+          << " orders are processed where delivery bounties are offered.\n" << enclose("li", false);
+    }
     f << enclose("li", true) << url("#forget", "FORGET") << " orders are processed.\n" << enclose("li", false);
     f << enclose("li", true) << url("#quit", "QUIT") << " and " << url("#restart", "RESTART")
       << " orders are processed.\n" << enclose("li", false);

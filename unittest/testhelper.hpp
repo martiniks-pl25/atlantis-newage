@@ -210,6 +210,7 @@ public:
     void run_delete_empty_units()     { game.DeleteEmptyUnits(); }
     void run_update_quest_awareness() { game.UpdateQuestAwareness(); }
     void run_quest_orders()           { game.RunQuestOrders(); }
+    void run_orders_in_memory()       { game.RunOrders(); }
     std::set<int> compute_mayor_domain(ARegion *r) { return game.ComputeMayorDomain(r); }
     // Create a monfaction unit with one race item in a region (dummy object).
     Unit *create_monster(ARegion *region, int race_item, int count) {

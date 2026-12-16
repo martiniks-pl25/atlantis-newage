@@ -9,6 +9,7 @@
 #include <set>
 #include <string>
 #include <algorithm>
+#include <vector>
 
 class ARegionList;
 class Events;
@@ -43,8 +44,8 @@ class Quest
             LOCAL_HUNT,
             LOCAL_HARVEST,
             GLOBAL_BOSS_HUNT,
+            LOCAL_DELIVER, // deliver one full batch of a trade good to the issuing mayor
             // Reserved subtypes (unimplemented):
-            LOCAL_DELIVER,
             LOCAL_VISIT,
             LOCAL_GUARD,
             LOCAL_ESCORT,
@@ -67,7 +68,7 @@ class Quest
         enum Category {
             CATEGORY_COMBAT = 0,      ///< wandering monster, ordinary lair, dungeon boss
             CATEGORY_INFRASTRUCTURE,  ///< road, watchtower, inn, production and civic builds
-            CATEGORY_ECONOMY,         ///< reserved: production / harvest / delivery
+            CATEGORY_ECONOMY,         ///< delivery; production / harvest reserved
             CATEGORY_MISSIONS,        ///< reserved: visit / guard / escort
             CATEGORY_STANDALONE,      ///< starter Town Hall and global bounties
             NCATEGORIES
@@ -126,10 +127,12 @@ class Quest
         int target_monster  = -1;           // LOCAL_HUNT race item; GLOBAL_BOSS_HUNT monster type
         int kills_so_far    = 0;            // LOCAL_HUNT accumulator
         int amount_so_far   = 0;            // LOCAL_HARVEST accumulator
+        int delivery_item   = -1;           // LOCAL_DELIVER published item (saved in DELIVERY_OBJECTIVES)
+        int delivery_amount = 0;            // LOCAL_DELIVER published batch size
 
         // Absolute turn on which this quest expires (0 = no expiry).
-        // LOCAL quests use the RulesetConfig TTL of their subtype: hunt 6,
-        // ordinary lair 9, simple builds (road, tower, inn, structure) 6 turns.
+        // LOCAL quests use the TTL of their subtype: hunt 6, ordinary lair 9,
+        // simple builds (road, tower, inn, structure) and deliveries 6 turns.
         // Starter LOCAL_BUILD_TOWN_HALL: 0 (indefinite, ends on completion or mayor death).
         // Dungeon LOCAL quests: min(created_turn + dungeon TTL, spawn + lifetime + dying).
         // GLOBAL quests: 0 (no TTL).
@@ -148,6 +151,31 @@ public:
     // write_quests always emits the new flat-int format.
     int read_quests(std::istream& f, ATL_VER engine_version);
     void write_quests(std::ostream& f);
+
+    struct DeliveryAttempt {
+        Unit* unit;
+        DeliverRequest request;
+    };
+
+    struct CompletedDelivery {
+        int quest_num;
+        int issuer_region;
+        int item;
+        int amount;
+    };
+
+    /**
+     * @brief Resolves one delivery phase for a single issuer region.
+     * @param region Region where offers were issued and delivery units must be present.
+     * @param turn Current turn number, with the published expiry turn still eligible.
+     * @param attempts Requests in submission order, run by ascending unit number.
+     * @param factions Factions whose awareness is cleaned up for closed quests.
+     * @return One completion record for each closed quest, with no Gazette side effects.
+     * @note The turn runner calls this after BUY and before QUEST and movement.
+     */
+    [[nodiscard]] std::vector<CompletedDelivery> resolve_delivery_attempts(
+        ARegion& region, int turn, std::vector<DeliveryAttempt> attempts,
+        std::list<Faction*>& factions);
 
     // out_quest_num / out_unaware_msg let Army::Win send a different completion event to
     // factions that did NOT know about the quest (awareness checked via known_local_quests).
