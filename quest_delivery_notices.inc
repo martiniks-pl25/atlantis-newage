@@ -7,6 +7,62 @@ struct DeliveryNotice {
 };
 
 constexpr DeliveryNotice kDeliveryNotices[] = {
+    { I_PICK, {{ // PICK
+        "The well diggers of {town} have struck stone. The mayor would rather they struck water and has called for picks.",
+        "A wagon has sunk to its axles in the square at {town}. The paving crew wants picks to lift the cobbles and see what lies beneath.",
+        "The miners of {town} are taking on apprentices. There are names enough on the roll, but too few picks on the rack.",
+        "In {town}, the cellarers have run out of room for casks. They want picks to make the cellars deeper, not the measures smaller.",
+        "The old drain in {town} is full of gravel packed as hard as rock. The ditchers have sent back their shovels and asked for picks.",
+    }, 5} },
+    { I_HAMMER, {{ // HAMM
+        "The smiths of {town} have given the apprentices a bench of their own. Hammers are still being passed across the room.",
+        "The tinkers of {town} have a waiting list for dented pots. The guild wants more hammers before the cooks start bringing in pans as well.",
+        "The roofers of {town} borrowed the coopers' hammers. Both guilds would like the council to settle the matter before it rains.",
+        "The lockmakers of {town} have been asked to fit every guild chest with a new lock. Their request for hammers carries a seal from every guild.",
+        "Every stallholder in {town} seems to have a loose board. The market warden is laying in hammers for the repair crews.",
+    }, 5} },
+    { I_AXE, {{ // AXE
+        "The woodcutters of {town} have marked the trees for felling. Until they get more axes, the marks are all they can show for it.",
+        "The bakers of {town} have plenty of firewood. Some of it is still the length of a tree, and the yard needs axes.",
+        "A great timber has been chosen for the council table in {town}. The carpenters need axes before they can get it through the door.",
+        "The wheelwrights of {town} need axes to split the timber for a new batch of wheels. The carriers have offered to wait, having little choice.",
+        "An old fence is coming down in {town}. The householders have agreed to share the timber, provided the council supplies the axes.",
+    }, 5} },
+    { I_SPEAR, {{ // SPEA
+        "The hunters of {town} have elected a new master. His first duty is to account for the missing spears; his second is to replace them.",
+        "The furriers of {town} have more orders for pelts than the hunting guild can fill. The guild has sent the mayor a request for spears.",
+        "A clerk in {town} mistook a list of worn spears for a list of spares. The hunters have asked him to read it again.",
+        "The guilds of {town} are to carry their banners on spears in the procession. The herald would like to know when he can stop using broomsticks.",
+        "The spear rack at the hunters' lodge in {town} has become a convenient place to hang cloaks. The lodge keeper means to put it to its proper use.",
+    }, 5} },
+    { I_SPINNING, {{ // SPIN
+        "The spinners of {town} have taken on new hands. Without more spinning wheels, the apprentices can only watch the masters work.",
+        "In {town}, the weavers have sent a spool of thread to the council. It is the last of their stock, and they want more spinning wheels at work.",
+        "The guildhall in {town} has a bright new workroom with a window for every spinner. Only the spinning wheels are missing.",
+        "The dyers of {town} are ready to try a new shade of blue. The spinners say there will be no yarn to dye until more spinning wheels arrive.",
+        "The net makers of {town} have asked for more twine. The spinners have passed the request on to the mayor, with a note about spinning wheels.",
+    }, 5} },
+    { I_NET, {{ // NET
+        "The fishmongers of {town} laid out a fine display of baskets this morning. They would rather display fish and have petitioned for nets.",
+        "The net menders of {town} say they have tied a knot in every place a knot will go. The fishing guild wants fresh nets.",
+        "A catch slipped through a net belonging to the fishers of {town}. By the time the tale reached the council, it was a whale.",
+        "The cooks of {town} have put fish stew back on the menu. The fishing crews would like their request for nets considered just as promptly.",
+        "In {town}, the fishing guild lends nets to crews just starting out. Every peg in the lending shed is bare.",
+    }, 5} },
+    { I_LASSO, {{ // LASS
+        "The drovers of {town} have asked for fresh lassoes. The clerk has also been asked to stop counting cattle until they stand still.",
+        "A mare has taken a liking to the cabbages in {town}. The gardeners have added their names to the herders' petition for lassoes.",
+        "The horse fair in {town} drew a fine crowd. The horses drew a larger one when they got loose, and the stewards now want lassoes.",
+        "The cattle hands of {town} have taken to borrowing rope from the bell ringer. He wants it back, and they want lassoes of their own.",
+        "The young herders of {town} are learning their trade on fence posts. Their master asks for lassoes before the pupils try anything that moves.",
+    }, 5} },
+    { I_BAG, {{ // BAG
+        "A trail of barley led the miller of {town} straight to the granary. He has asked the council to replace the old grain bags.",
+        "The herb gatherers of {town} want separate bags for each plant. The apothecary is tired of sorting mint out of the feverfew.",
+        "In {town}, the seed keepers have labelled every shelf and bin. Now they need bags to send the seed out to the farms.",
+        "The flour merchants of {town} are short of bags. The clerk who counted the stock came back looking like a ghost.",
+        "The market scales in {town} have passed inspection. The bags have not, as the pigeons beneath the grain stalls can attest.",
+    }, 5} },
     { I_IVORY, {{ // IVOR
         "In {town}, the clerk pressed the council seal into warm wax. Not a mark. The engravers ask for ivory to carve a new one.",
         "At the counting house in {town}, the same four counters keep going missing. The treasurer has ordered enough ivory to cut a proper set.",

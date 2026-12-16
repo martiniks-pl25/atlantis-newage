@@ -112,8 +112,14 @@ struct DeliverRequest {
     int item;
 };
 
+/// True only for the eight tool types eligible for tool delivery bounties.
+[[nodiscard]] bool IsDeliveryTool(int item) noexcept;
+
+/// Stable delivery item domain, independent of current markets and posting settings.
+[[nodiscard]] bool IsDeliveryItem(int item) noexcept;
+
 /**
- * @brief Parses exactly one positive amount and one marketable trade item.
+ * @brief Parses exactly one positive amount and one eligible trade good or tool.
  * @param args Parser positioned at the arguments after the order keyword.
  * @return The request, or nullopt for invalid or extra arguments.
  * @note This helper does not register an order or check game state.

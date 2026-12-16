@@ -4266,19 +4266,12 @@ bool read_delivery_tag(std::istream& f, const char* expected)
     return (f >> tag) && tag == expected;
 }
 
-bool valid_delivery_item(int item)
-{
-    // An item can be disabled later without rewriting a published objective
-    // or forgetting an earlier offer of that item.
-    return item >= 0 && item < NITEMS && (ItemDefs[item].type & IT_TRADE) != 0;
-}
-
 int read_delivery_item(std::istream& f)
 {
     std::string tag;
     if (!(f >> tag)) return -1;
     const int item = lookup_item(tag);
-    return valid_delivery_item(item) && tag == ItemDefs[item].abr ? item : -1;
+    return IsDeliveryItem(item) && tag == ItemDefs[item].abr ? item : -1;
 }
 
 bool valid_delivery_region(Game& game, int region)
@@ -4369,7 +4362,7 @@ bool Game::write_region_history(std::ostream& f)
     std::set<std::pair<int, int>> active_goods;
     for (const auto& entry : active) {
         const Quest& quest = *entry.second;
-        if (!valid_delivery_item(quest.delivery_item) || quest.delivery_amount <= 0 ||
+        if (!IsDeliveryItem(quest.delivery_item) || quest.delivery_amount <= 0 ||
             !active_goods.emplace(quest.issuer_region, quest.delivery_item).second) return false;
     }
 
@@ -4379,7 +4372,7 @@ bool Game::write_region_history(std::ostream& f)
         if (!valid_delivery_region(*this, region) || items.size() > MAX_DELIVERY_OFFER_HISTORY) return false;
         std::set<int> unique;
         for (const int item : items) {
-            if (!valid_delivery_item(item) || !unique.insert(item).second) return false;
+            if (!IsDeliveryItem(item) || !unique.insert(item).second) return false;
         }
         ++rows;
     }

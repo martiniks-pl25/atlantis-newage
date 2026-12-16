@@ -1,4 +1,5 @@
 #include "orders.h"
+#include "gamedata.h"
 #include "items.h"
 #include "unit.h"
 
@@ -86,6 +87,23 @@ int Parse1Order(const parser::token& token)
     return -1;
 }
 
+bool IsDeliveryTool(const int item) noexcept
+{
+    switch (item) {
+        case I_PICK: case I_HAMMER: case I_AXE: case I_SPEAR:
+        case I_SPINNING: case I_NET: case I_LASSO: case I_BAG:
+            return true;
+        default:
+            return false;
+    }
+}
+
+bool IsDeliveryItem(const int item) noexcept
+{
+    return item >= 0 && item < NITEMS &&
+           ((ItemDefs[item].type & IT_TRADE) != 0 || IsDeliveryTool(item));
+}
+
 std::optional<DeliverRequest> ParseDeliverArgs(parser::string_parser& args)
 {
     const auto amount = args.get_token().get_number();
@@ -95,7 +113,7 @@ std::optional<DeliverRequest> ParseDeliverArgs(parser::string_parser& args)
     if (!item_token || args.get_token()) return std::nullopt;
 
     const int item = parse_giveable_item(item_token, ItemType::NOMARKET | ItemType::NOTRANSPORT);
-    if (item < 0 || !(ItemDefs[item].type & IT_TRADE)) return std::nullopt;
+    if (!IsDeliveryItem(item)) return std::nullopt;
 
     return DeliverRequest{*amount, item};
 }

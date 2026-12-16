@@ -516,8 +516,7 @@ std::vector<QuestList::CompletedDelivery> QuestList::resolve_delivery_attempts(
         if (quest->scope != Quest::SCOPE_LOCAL || quest->subtype != Quest::LOCAL_DELIVER ||
             quest->issuer_region != region.num || quest->created_turn >= turn ||
             quest->expires_turn <= 0 || quest->expires_turn < turn ||
-            quest->delivery_item < 0 || quest->delivery_item >= NITEMS ||
-            !(ItemDefs[quest->delivery_item].type & IT_TRADE) ||
+            !IsDeliveryItem(quest->delivery_item) ||
             quest->delivery_amount <= 0 || quest->tokens <= 0) continue;
 
         // A malformed duplicate cannot be resolved by the item-only order.

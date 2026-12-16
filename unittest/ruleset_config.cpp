@@ -4,7 +4,7 @@
 const RulesetConfig& ruleset_config()
 {
     static constexpr RulesetConfig config {
-        .quests = { .generation = { .delivery = { .world = "delivery-test" } } },
+        .quests = { .generation = { .delivery = { .world = "delivery-test", .tool_chance_pct = 25 } } },
     };
     static_assert(valid(config.pirates));
     static_assert(valid(config.quests));

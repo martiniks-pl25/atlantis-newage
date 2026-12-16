@@ -17,7 +17,7 @@ const RulesetConfig& ruleset_config()
                 .crew_growth_max_pct = 200,
             },
         },
-        .quests = { .generation = { .delivery = { .world = "trident" } } },
+        .quests = { .generation = { .delivery = { .world = "trident", .tool_chance_pct = 25 } } },
         .dungeons = { .level = { .width = 128, .height = 32 } },
         .map = {
             .ocean_naming = { .enabled = true, .underground = true },

@@ -4405,7 +4405,9 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("h4", true) << "DELIVER &lt;quantity&gt; &lt;item&gt;\n" << enclose("h4", false);
         f << enclose("p", true)
           << "Where delivery bounties are offered, use DELIVER to turn in goods for the reward shown on the Bounty Board. "
-          << "Specify one kind of trade good per order. Your unit must be in the issuing settlement's region; "
+          << "Specify one trade good or one eligible tool per order. Tool bounties ask for 20 of a single type: "
+          << "PICK, HAMM, AXE, SPEA, SPIN, NET, LASS or BAG. This is not a market sale and pays no silver. "
+          << "Your unit must be in the issuing settlement's region; "
           << "it does not have to enter the Town Hall. The issuing mayor must be alive and regard your faction "
           << "as at least NEUTRAL.\n"
           << enclose("p", false);
@@ -4422,6 +4424,9 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
           << enclose("p", false);
         f << example_start("The notice asks for 13 WINE. This order delivers 13 WINE, not 20.")
           << "DELIVER 20 WINE\n"
+          << example_end();
+        f << example_start("The notice asks for 20 nets. Other tools cannot make up the batch.")
+          << "DELIVER 20 NET\n"
           << example_end();
     }
 

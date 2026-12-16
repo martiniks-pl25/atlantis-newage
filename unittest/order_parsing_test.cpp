@@ -55,6 +55,40 @@ ut::suite<"order_parsing"> order_parsing_suite = []
     }
   };
 
+  "DELIVER accepts exactly the eight supported tools, not the entire tool category"_test = [] {
+    struct RestoreItemFlags {
+      int item;
+      int flags;
+      ~RestoreItemFlags() { ItemDefs[item].flags = flags; }
+    };
+    for (const int item : {I_PICK, I_HAMMER, I_AXE, I_SPEAR, I_SPINNING, I_NET, I_LASSO, I_BAG,
+                           I_DAGGER, I_HARP}) {
+      auto& flags = ItemDefs[item].flags;
+      RestoreItemFlags restore{item, flags};
+      flags = 0; // Test the explicit list even for tools disabled in this ruleset.
+      const std::string input = std::string("20 ") + ItemDefs[item].abr;
+      parser::string_parser args(input);
+      const auto request = ParseDeliverArgs(args);
+      if (item == I_DAGGER || item == I_HARP) {
+        expect(!request.has_value()) << input;
+        continue;
+      }
+      expect(request.has_value()) << input;
+      if (!request) continue;
+      expect(request->item == item);
+      expect(request->amount == 20_i);
+      for (const int flag : {
+          ItemType::DISABLED, ItemType::NOMARKET, ItemType::CANTGIVE, ItemType::NOTRANSPORT
+      }) {
+        flags = flag;
+        parser::string_parser blocked(input);
+        expect(!ParseDeliverArgs(blocked).has_value()) << input << flag;
+      }
+    }
+    parser::string_parser mixed("10 NET 10 LASS");
+    expect(!ParseDeliverArgs(mixed).has_value());
+  };
+
   "DELIVER debit is the exact batch or nothing"_test = [] {
     expect(GetDeliveryDebit(13, 12, 20) == 0_i);
     expect(GetDeliveryDebit(13, 13, 13) == 13_i);

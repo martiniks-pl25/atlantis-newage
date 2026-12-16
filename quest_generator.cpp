@@ -760,16 +760,26 @@ static QuestCandidate take_candidate(vector<QuestCandidate>& pool,
     return c;
 }
 
+/// The active tool limit belongs to the settlement, not to an individual mayor.
+static bool has_active_tool_delivery(const int region) {
+    return std::any_of(quests.begin(), quests.end(), [region](const auto& q) {
+        return q->scope == Quest::SCOPE_LOCAL && q->subtype == Quest::LOCAL_DELIVER &&
+               q->issuer_region == region && IsDeliveryTool(q->delivery_item);
+    });
+}
+
 static void collect_delivery_candidates(const Game& game, ARegion *city,
                                         const QuestDeliveryRules& rules, vector<QuestCandidate>& pool) {
     if (!city->town || rules.world.empty() || game.worldId == "none" ||
         std::string_view(game.worldId) != rules.world) return;
 
+    const bool allow_tools = rules.tool_chance_pct > 0 && !has_active_tool_delivery(city->num);
     constexpr int excluded = ItemType::DISABLED | ItemType::NOMARKET |
                              ItemType::CANTGIVE | ItemType::NOTRANSPORT;
     for (int item = 0; item < NITEMS; ++item) {
         const auto& def = ItemDefs[item];
-        if (!(def.type & IT_TRADE) || (def.flags & excluded) || def.baseprice <= 0 ||
+        if (!IsDeliveryItem(item) || (def.flags & excluded) || def.baseprice <= 0 ||
+            (IsDeliveryTool(item) && !allow_tools) ||
             game.delivery_closed_this_turn.contains({city->num, item}) ||
             has_active_delivery_target(city->num, item)) continue;
         // M_BUY is the player's BUY: amount -1 means unlimited, not zero supply.
@@ -781,16 +791,23 @@ static void collect_delivery_candidates(const Game& game, ARegion *city,
         QuestCandidate c{ Quest::LOCAL_DELIVER, city, nullptr, rules.tokens };
         c.target_region = city->num;
         c.delivery_item = item;
-        c.delivery_amount = rules.batch_value / def.baseprice +
-                            (rules.batch_value % def.baseprice != 0);
+        c.delivery_amount = IsDeliveryTool(item) ? rules.tool_batch :
+            rules.batch_value / def.baseprice + (rules.batch_value % def.baseprice != 0);
         pool.push_back(c);
     }
 }
 
 static QuestCandidate take_delivery_candidate(const Game& game, int issuer_region,
                                               vector<QuestCandidate>& offers, const QuestDeliveryRules& rules) {
-    size_t chosen = 0;
-    if (offers.size() > 1) {
+    // Pick the family first, then weight only its members by city history.
+    // A single available family preserves the original RNG sequence.
+    vector<size_t> goods, tools;
+    for (size_t i = 0; i < offers.size(); ++i)
+        (IsDeliveryTool(offers[i].delivery_item) ? tools : goods).push_back(i);
+    const bool choose_tool = !tools.empty() && (goods.empty() || rng::get_random(100) < rules.tool_chance_pct);
+    const auto& eligible = choose_tool ? tools : goods;
+    size_t chosen = eligible.front();
+    if (eligible.size() > 1) {
         const auto history = game.delivery_offer_history.find(issuer_region);
         const auto weight = [&](const QuestCandidate& c) {
             return history != game.delivery_offer_history.end() &&
@@ -798,9 +815,15 @@ static QuestCandidate take_delivery_candidate(const Game& game, int issuer_regio
                    ? rules.recent_weight : rules.fresh_weight;
         };
         int total = 0;
-        for (const auto& c : offers) total += weight(c);
+        for (const size_t index : eligible) total += weight(offers[index]);
         int roll = rng::get_random(total);
-        while (roll >= weight(offers[chosen])) roll -= weight(offers[chosen++]);
+        for (const size_t index : eligible) {
+            roll -= weight(offers[index]);
+            if (roll < 0) {
+                chosen = index;
+                break;
+            }
+        }
     }
     QuestCandidate c = offers[chosen];
     offers.erase(offers.begin() + static_cast<std::ptrdiff_t>(chosen));
@@ -1435,9 +1458,11 @@ static void issue_quests(Game& game, QuestMayorEntry& e,
             c = take_candidate(by_cat[chosen], idx);
         } else if (chosen == Quest::CATEGORY_ECONOMY) {
             auto& offers = by_cat[chosen];
-            // Two invested mayors in one city can initially propose the same good.
-            std::erase_if(offers, [](const QuestCandidate& offer) {
-                return is_claimed_target(target_key(offer));
+            // Other mayors and earlier picks can claim a good or fill the city's tool slot.
+            const bool tool_taken = has_active_tool_delivery(e.city->num);
+            std::erase_if(offers, [tool_taken](const QuestCandidate& offer) {
+                return (tool_taken && IsDeliveryTool(offer.delivery_item)) ||
+                       is_claimed_target(target_key(offer));
             });
             if (offers.empty()) continue;
             c = take_delivery_candidate(game, e.city->num, offers, gen.delivery);

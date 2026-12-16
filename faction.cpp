@@ -905,8 +905,7 @@ struct NoticeSet {
 bool has_delivery_terms(const Quest &q)
 {
     return q.scope == Quest::SCOPE_LOCAL && q.subtype == Quest::LOCAL_DELIVER &&
-           q.delivery_item >= 0 && q.delivery_item < NITEMS &&
-           (ItemDefs[q.delivery_item].type & IT_TRADE) && q.delivery_amount > 0;
+           IsDeliveryItem(q.delivery_item) && q.delivery_amount > 0;
 }
 
 /**

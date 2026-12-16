@@ -2921,7 +2921,7 @@ std::optional<DeliverRequest> Game::ParseDeliveryOrder(
     }
     const auto request = ParseDeliverArgs(parser);
     if (!request) {
-        parse_error(checker, unit, nullptr, "DELIVER: Expected one positive quantity and one trade item.");
+        parse_error(checker, unit, nullptr, "DELIVER: Expected one positive quantity and one trade good or eligible tool.");
     }
     return request;
 }

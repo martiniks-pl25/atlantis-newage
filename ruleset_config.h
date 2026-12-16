@@ -242,12 +242,14 @@ struct QuestTierRules {
     int domain_water_limit = 8;  ///< water hexes kept in the domain, closest first
 };
 
-/// Posting and selection rules for one city's trade delivery bounties.
+/// Posting and selection rules for one city's trade and tool delivery bounties.
 struct QuestDeliveryRules {
     std::string_view world; ///< Exact world slug; empty disables posting.
     int ttl = 6;
     int tokens = 1;
     int batch_value = 1000;
+    int tool_batch = 20;
+    int tool_chance_pct = 0; ///< Zero disables tool offers; otherwise used only when both pools are available.
     int fresh_weight = 3;
     int recent_weight = 1;
 };
@@ -339,6 +341,7 @@ struct QuestRules {
         && g.dungeon_ttl >= 1 && g.hunt_ttl >= 1 && g.lair_ttl >= 1 && g.build_ttl >= 1
         && g.structure_ttl >= 1
         && g.delivery.ttl >= 1 && g.delivery.tokens >= 1 && g.delivery.batch_value >= 1
+        && g.delivery.tool_batch >= 1 && g.delivery.tool_chance_pct >= 0 && g.delivery.tool_chance_pct <= 100
         && g.delivery.recent_weight >= 1 && g.delivery.recent_weight <= g.delivery.fresh_weight
         && g.delivery.fresh_weight <= 100
         && g.start_depth >= 2

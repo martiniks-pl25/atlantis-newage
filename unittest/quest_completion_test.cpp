@@ -457,6 +457,68 @@ ut::suite<"QuestCompletion"> quest_completion_suite = [] {
         expect(!game.delivery_offer_history.contains(other_region));
     };
 
+    "A tool delivery needs the full personal stock and the full declared amount"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        ARegion* region = helper.get_region(0, 0, 0);
+        Unit* mayor = make_delivery_mayor(helper, region);
+        Faction* f = helper.create_faction("Suppliers");
+        Unit* courier = helper.create_unit(f, region);
+        Unit* partner = helper.create_unit(f, region);
+        make_delivery_quest(2015, mayor, region, I_PICK, 20);
+        courier->items.SetNum(I_PICK, 19);
+        partner->items.SetNum(I_PICK, 1);
+        auto& factions = helper.game_object().factions;
+        expect(quests.resolve_delivery_attempts(*region, 11, {
+            {courier, {25, I_PICK}}, {partner, {1, I_PICK}}
+        }, factions).empty());
+        expect(courier->items.GetNum(I_PICK) == 19_i);
+        expect(partner->items.GetNum(I_PICK) == 1_i);
+        courier->items.SetNum(I_PICK, 25);
+        expect(quests.resolve_delivery_attempts(*region, 12, {{courier, {19, I_PICK}}}, factions).empty());
+        expect(courier->items.GetNum(I_PICK) == 25_i);
+        expect(courier->items.GetNum(I_BOUNTY) == 0_i);
+        expect(!f->quest_debts.contains(region->num));
+        const auto done = quests.resolve_delivery_attempts(*region, 13, {
+            {courier, {25, I_PICK}}, {courier, {25, I_PICK}}
+        }, factions);
+        expect(done.size() == 1_ul);
+        expect(courier->items.GetNum(I_PICK) == 5_i);
+        expect(courier->items.GetNum(I_BOUNTY) == 1_i);
+        expect(f->quest_debts[region->num] == 1_i);
+    };
+
+    "Version 5.2.13 reads trade history and round-trips tool objectives in the same format"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        auto& game = helper.game_object();
+        ARegion* region = helper.get_region(0, 0, 0);
+        Unit* mayor = make_delivery_mayor(helper, region);
+        const auto trade = make_delivery_quest(2016, mayor, region, I_WINE, 13);
+        const std::string id = std::to_string(region->num);
+        std::istringstream old("REGION_HISTORY 1\nDELIVERY_OFFERS 1\n" + id +
+            " 1 WINE\nEND_DELIVERY_OFFERS\nDELIVERY_OBJECTIVES 1\n2016 WINE 13\n"
+            "END_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n");
+        expect(game.read_region_history(old, MAKE_ATL_VER(5, 2, 13)));
+        expect(trade->delivery_item == I_WINE);
+        expect(trade->delivery_amount == 13_i);
+        const auto tool = make_delivery_quest(2017, mayor, region, I_NET, 20);
+        game.delivery_offer_history[region->num].push_back(I_NET);
+        std::stringstream save;
+        expect(game.write_region_history(save));
+        expect(save.str().find(id + " 2 WINE NET\n") != string::npos);
+        expect(save.str().find("2017 NET 20\n") != string::npos);
+        game.delivery_offer_history.clear();
+        tool->delivery_item = -1;
+        tool->delivery_amount = 0;
+        expect(game.read_region_history(save, MAKE_ATL_VER(5, 2, 13)));
+        expect(tool->delivery_item == I_NET);
+        expect(tool->delivery_amount == 20_i);
+        expect((game.delivery_offer_history[region->num] == vector<int>{I_WINE, I_NET}));
+    };
+
     "Legacy saves do not require a region history section"_test = [] {
         UnitTestHelper helper;
         helper.initialize_game();
@@ -489,6 +551,8 @@ ut::suite<"QuestCompletion"> quest_completion_suite = [] {
             head + std::to_string(game.regions.size()) + " 1 WINE\n",
             head + id + " 2 WINE WINE\n",
             head + id + " 1 UNKNOWN\n",
+            head + id + " 1 HARP\n" + objectives + "1\n2001 WINE 13\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
+            head + id + " 1 WINE\n" + objectives + "1\n2001 HERB 20\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
             "REGION_HISTORY 1\nDELIVERY_OFFERS 2\n" + id + " 1 WINE\n" + id + " 1 SILK\n",
             head + id + " 1 WINE\n" + objectives + "0\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",
             head + id + " 1 WINE\n" + objectives + "1\n9999 WINE 13\nEND_DELIVERY_OBJECTIVES\nEND_REGION_HISTORY\n",

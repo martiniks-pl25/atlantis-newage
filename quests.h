@@ -44,7 +44,7 @@ class Quest
             LOCAL_HUNT,
             LOCAL_HARVEST,
             GLOBAL_BOSS_HUNT,
-            LOCAL_DELIVER, // deliver one full batch of a trade good to the issuing mayor
+            LOCAL_DELIVER, // deliver one full batch of a trade good or tool to the issuing mayor
             // Reserved subtypes (unimplemented):
             LOCAL_VISIT,
             LOCAL_GUARD,

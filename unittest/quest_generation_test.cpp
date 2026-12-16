@@ -3328,14 +3328,14 @@ ut::suite<"QuestConstructionGazette"> quest_construction_gazette_suite = [] {
 
 namespace {
 
-// Only the named trade items can be posted. Restore the shared item table on exit.
+// Isolate each delivery pool. Trade-only fixtures must not pick up enabled tools.
 struct ScopedOfferItems {
     vector<pair<int, int>> old;
 
     explicit ScopedOfferItems(std::initializer_list<int> offerable) {
         for (int item = 0; item < NITEMS; ++item) {
             auto& def = ItemDefs[item];
-            if (!(def.type & IT_TRADE)) continue;
+            if (!IsDeliveryItem(item)) continue;
             old.emplace_back(item, def.flags);
             if (std::find(offerable.begin(), offerable.end(), item) == offerable.end()) {
                 def.flags |= ItemType::DISABLED;
@@ -3451,6 +3451,116 @@ ut::suite<"QuestGenerationDelivery"> quest_generation_delivery_suite = [] {
         w.generate();
         expect(w.offers(w.city).size() == 1_ul);
         expect(w.offers(w.other).size() == 1_ul) << "the same item is available to a different city";
+    };
+
+    "Each tool uses a fixed batch and a lone candidate needs no random draw"_test = [] {
+        DeliveryWorld w;
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        for (const int item : {I_PICK, I_HAMMER, I_AXE, I_SPEAR, I_SPINNING, I_NET, I_LASSO, I_BAG}) {
+            ScopedOfferItems one_tool{item};
+            quests = QuestList{};
+            const auto before = rng::generator();
+            w.generate();
+            const auto offers = w.offers(w.city);
+            expect(offers.size() == 1_ul) << item;
+            if (offers.size() != 1) return;
+            expect(offers.front()->delivery_item == item);
+            expect(offers.front()->delivery_amount == 20_i);
+            expect(offers.front()->tokens == 1_i);
+            expect(rng::generator() == before) << item;
+        }
+    };
+
+    "A local BUY supply blocks a tool only at posting; SELL demand does not"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems only_nets{I_NET};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        auto *supply = new Market(Market::MarketType::M_BUY, I_NET, 120, 1, 0, 10000, 0, 30);
+        w.city->markets.push_back(supply);
+        w.city->markets.push_back(new Market(Market::MarketType::M_SELL, I_NET, 50, 20, 0, 10000, 0, 30));
+        for (const int amount : {1, -1}) {
+            supply->amount = amount;
+            w.generate();
+            expect(w.offers(w.city).empty());
+        }
+        supply->amount = 0;
+        w.generate();
+        expect(w.offers(w.city).size() == 1_ul);
+        supply->amount = 30;
+        w.helper.setup_turn();
+        Faction *f = w.helper.create_faction("Net makers");
+        Unit *u = w.helper.create_unit(f, w.city);
+        w.mayor->faction->set_attitude(f->num, AttitudeType::NEUTRAL);
+        u->items.SetNum(I_NET, 25);
+        const int silver = u->GetMoney();
+        stringstream in;
+        in << "#atlantis " << f->num << "\nunit " << u->num << "\nDELIVER 25 NET\n#end\n";
+        w.helper.parse_orders(f->num, in);
+        w.helper.game_object().RunDeliverOrders();
+        expect(u->items.GetNum(I_NET) == 5_i);
+        expect(u->items.GetNum(I_BOUNTY) == 1_i);
+        expect(u->GetMoney() == silver);
+        expect(w.offers(w.city).empty());
+    };
+
+    "Two mayors share a single active tool offer per city, not per item"_test = [] {
+        DeliveryWorld w;
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        w.helper.create_building(w.city, nullptr, O_TOWN_HALL);
+        Object *second_hall = w.city->objects.back();
+        second_hall->incomplete = 0;
+        w.helper.spawn_mayor(w.city, second_hall);
+        Unit *second = second_hall->GetOwner();
+        expect(second != nullptr && second != w.mayor);
+        if (!second || second == w.mayor) return;
+        second->items.SetNum(I_CORNUCOPIA, 1);
+        Unit *other = w.add_issuer(w.other);
+        expect(other != nullptr);
+        if (!other) return;
+        {
+            ScopedOfferItems only_tools{I_PICK, I_AXE, I_NET};
+            w.generate();
+            w.generate();
+            expect(w.offers(w.city).size() == 1_ul);
+            expect(w.offers(w.other).size() == 1_ul);
+        }
+        ScopedOfferItems with_trade{I_PICK, I_AXE, I_NET, I_WINE};
+        w.generate();
+        const auto offers = w.offers(w.city);
+        expect(offers.size() == 2_ul);
+        expect(std::count_if(offers.begin(), offers.end(), [](const auto& q) {
+            return q->delivery_item == I_WINE;
+        }) == 1);
+    };
+
+    "Delivery chooses the family before applying the city's 3 to 1 weights"_test = [] {
+        DeliveryWorld w;
+        ScopedOfferItems mixed{I_WINE, I_PICK, I_HAMMER};
+        expect(w.mayor != nullptr);
+        if (!w.mayor) return;
+        bool saw_trade = false;
+        bool saw_tool = false;
+        for (int seed = 1; seed <= 64; ++seed) {
+            quests = QuestList{};
+            for (int i = 1; i < tier_rules(TIER_VILLAGE).active_cap; ++i)
+                make_issued_road_quest(9000 + i, w.mayor->num, w.city, O_ROADN);
+            w.helper.game_object().delivery_offer_history[w.city->num] = {I_PICK};
+            rng::seed_random(seed);
+            const bool tool = rng::get_random(100) < 25;
+            const int expected = tool ? (rng::get_random(4) == 0 ? I_PICK : I_HAMMER) : I_WINE;
+            saw_tool |= tool;
+            saw_trade |= !tool;
+            rng::seed_random(seed);
+            w.generate();
+            const auto offers = w.offers(w.city);
+            expect(offers.size() == 1_ul);
+            if (offers.size() != 1) return;
+            expect(offers.front()->delivery_item == expected) << seed;
+        }
+        expect(saw_tool && saw_trade);
     };
 
     "Two mayors cannot double-post one good and orphan removal is not expiry"_test = [] {
@@ -3705,6 +3815,72 @@ ut::suite<"QuestGenerationDelivery"> quest_generation_delivery_suite = [] {
             expect(entry.at("item") == it->second.first);
             expect(entry.at("amount") == 13);
         }
+    };
+
+    "All eight tools have five distinct notices, stable terms and a copyable order"_test = [] {
+        DeliveryWorld w;
+        expect(w.city != nullptr && w.city->town != nullptr);
+        if (!w.city || !w.city->town) return;
+        w.city->town->name = "Toolford";
+        Faction *reader = w.helper.create_faction("Tool supplier");
+        w.helper.setup_reports();
+        const pair<int, string> tools[] = {
+            {I_PICK, "PICK"}, {I_HAMMER, "HAMM"}, {I_AXE, "AXE"}, {I_SPEAR, "SPEA"},
+            {I_SPINNING, "SPIN"}, {I_NET, "NET"}, {I_LASSO, "LASS"}, {I_BAG, "BAG"}
+        };
+        map<int, string> expected;
+        int first = 500;
+        for (const auto& [item, code] : tools) {
+            // Include the first repeat. Each group starts at residue zero modulo five.
+            for (int i = 0; i <= 5; ++i) {
+                auto q = make_shared<Quest>();
+                q->num = first + i;
+                q->scope = Quest::SCOPE_LOCAL;
+                q->subtype = Quest::LOCAL_DELIVER;
+                q->issuer_region = w.city->num;
+                q->delivery_item = item;
+                q->delivery_amount = 20;
+                q->created_turn = 4;
+                q->expires_turn = 10;
+                q->tokens = 1;
+                quests.push_back(q);
+                reader->known_local_quests.insert(q->num);
+                expected.emplace(q->num, code);
+            }
+            first += 10;
+        }
+        json report;
+        reader->build_json_report(report, &w.helper.game_object(), nullptr);
+        const auto& local = report.at("bounty_quests").at("local");
+        expect(local.size() == expected.size());
+        map<int, string> stories;
+        std::set<string> unique;
+        for (const auto& entry : local) {
+            const int id = entry.at("num").get<int>();
+            const auto it = expected.find(id);
+            expect(it != expected.end()) << id;
+            if (it == expected.end()) continue;
+            expect(entry.at("item") == it->second);
+            expect(entry.at("amount") == 20);
+            expect(entry.at("tokens") == 1);
+            const string text = entry.at("description").get<string>();
+            const auto split = text.find("Bring ");
+            expect(split != string::npos) << id;
+            if (split == string::npos) continue;
+            const string story = text.substr(0, split);
+            expect(story.find("Toolford") != string::npos) << id;
+            expect(story.find("{town}") == string::npos) << id;
+            stories.emplace(id, story);
+            unique.insert(story);
+        }
+        expect(unique.size() == 40_ul);
+        for (int id = 500; id < first; id += 10)
+            expect(stories.at(id) == stories.at(id + 5)) << id;
+        stringstream out;
+        TextReportGenerator{}.output(out, report, false);
+        const string text = out.str();
+        for (const auto& tool : tools)
+            expect(text.find("Order: DELIVER 20 " + tool.second + "\n") != string::npos) << tool.second;
     };
 
     "Delivery season uses the deadline month and keeps the base copy available"_test = [] {
