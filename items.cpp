@@ -693,7 +693,7 @@ std::string item_description(int item, int full)
         if (ItemDefs[item].speed != 1)
             temp += "es";
         temp += " per month. This ship requires a total of " + std::to_string(ItemDefs[item].weight/50) +
-            " levels of sailing skill to sail";
+            " levels of Sailing to sail. Use BUILD to construct it. The skill report lists the recipe";
         int objectno = lookup_object(ItemDefs[item].name);
         if (objectno >= 0) {
             if (ObjectDefs[objectno].protect > 0) {
@@ -1563,12 +1563,13 @@ Item::~Item()
 {
 }
 
+/// @brief Formats a visible item, including the remaining work for an unfinished ship.
 std::string Item::report(bool see_illusions)
 {
     std::string ret = "";
     // special handling of the unfinished ship items
     if (ItemDefs[type].type & IT_SHIP) {
-        ret += "unfinished " + ItemDefs[type].name + " [" + ItemDefs[type].abr + "] (needs " + std::to_string(num) + ")";
+        ret += "unfinished " + ItemDefs[type].name + " needs " + std::to_string(num) + " [" + ItemDefs[type].abr + "]";
     } else ret += item_string(type,num);
     if (see_illusions && (ItemDefs[type].type & IT_ILLUSION)) {
         ret = ret + " (illusion)";

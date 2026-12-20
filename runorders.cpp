@@ -298,9 +298,15 @@ void Game::Do1Assassinate(ARegion *r, Object *o, Unit *u)
     RunBattle(r, u, tar, ass, 0, TRIGGER_ASSASSINATION);
 }
 
+/// @brief Processes one theft attempt by a one-man unit.
+/// @note Unfinished ship inventory represents a hull's remaining work and cannot be stolen.
 void Game::Do1Steal(ARegion *r, Object *o, Unit *u)
 {
     StealOrder *so = dynamic_cast<StealOrder *>(u->stealthorders);
+    if (so->item >= 0 && so->item < NITEMS && (ItemDefs[so->item].type & IT_SHIP)) {
+        u->error("STEAL: Cannot steal unfinished ships.");
+        return;
+    }
     Unit *tar = r->GetUnitId(so->target, u->faction->num);
 
     if (!tar) {
@@ -1265,8 +1271,12 @@ void Game::AutoNameBuildings()
 {
     for (const auto r : regions) {
         for (const auto o : r->objects) {
-            // name is stored as "Building [N]" by set_name()
-            if (!o->name.starts_with("Building [")) continue;
+            // Town Halls use the exact legacy placeholder so established names stay intact.
+            if (o->type == O_TOWN_HALL) {
+                if (o->name != "Building [" + std::to_string(o->num) + "]") continue;
+            } else if (!o->name.starts_with("Building [")) {
+                continue;
+            }
             if (o->type <= 0 || o->type >= NOBJECTS) continue;
             if (ObjectDefs[o->type].flags & ObjectType::DISABLED) continue;
 
@@ -1278,7 +1288,7 @@ void Game::AutoNameBuildings()
             else if (o->type == O_CARAVANSERAI)
                 newName = getCaravanseraiName(r->race);
             else if (o->type == O_TOWN_HALL)
-                newName = getTownHallName(r->race);
+                newName = getTownHallName(r->town);
             else if (o->type == O_CANAL || o->type == O_MCANAL)
                 newName = getCanalName();
             else if (ot.productionAided != -1)
@@ -2748,7 +2758,6 @@ int Game::DoGiveOrder(ARegion *r, Unit *u, GiveOrder *o)
 {
     int hasitem, ship, num, shipcount, amt, newfleet, cur;
     int notallied, newlvl, oldlvl;
-    Item *it;
     Unit *t, *s;
     Object *fleet;
     SkillList *skills;
@@ -2774,7 +2783,10 @@ int Game::DoGiveOrder(ARegion *r, Unit *u, GiveOrder *o)
                         ship = it->type;
                     }
                 }
-                if (ship > 0) u->items.SetNum(ship, 0);
+                if (ship > 0) {
+                    u->items.SetNum(ship, 0);
+                    u->unfinished_ship_names.erase(ship);
+                }
                 return 0;
             // abandon fleet ships
             } else if (!(u->object->IsFleet()) || (u->num != u->object->GetOwner()->num)) {
@@ -2894,19 +2906,22 @@ int Game::DoGiveOrder(ARegion *r, Unit *u, GiveOrder *o)
                     u->error(ord + ": Target already has an unfinished ship of that type.");
                 return 0;
             }
-            it = new Item();
-            it->type = o->item;
-            it->num = s->items.GetNum(o->item);
+            Item hull;
+            hull.type = o->item;
+            hull.num = s->items.GetNum(o->item);
+            const auto description = hull.report(true);
             if (o->type == O_TAKE) {
-                u->event("Takes " + it->report(true) + " from " + s->name + ".", event_type);
+                u->event("Takes " + description + " from " + s->name + ".", event_type);
             } else {
-                u->event("Gives " + it->report(true) + " to " + t->name + ".", event_type);
+                u->event("Gives " + description + " to " + t->name + ".", event_type);
                 if (s->faction != t->faction) {
-                    t->event("Receives " + it->report(true) + " from " + s->name + ".", event_type);
+                    t->event("Receives " + description + " from " + s->name + ".", event_type);
                 }
             }
             s->items.SetNum(o->item, 0);
-            t->items.SetNum(o->item, it->num);
+            t->items.SetNum(o->item, hull.num);
+            t->unfinished_ship_names.erase(o->item);
+            t->unfinished_ship_names.insert(s->unfinished_ship_names.extract(o->item));
             t->faction->DiscoverItem(o->item, 0, 1);
         } else {
             // Check we're not dumping passengers in the ocean

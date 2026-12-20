@@ -2603,7 +2603,7 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].name << '\n' << enclose("td", false);
         f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].protect << '\n' << enclose("td", false);
         f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].cost << '\n' << enclose("td", false);
-        f << enclose("td align=\"left\" nowrap", true) << (j == I_WOOD_OR_STONE ? "wood or stone" : ItemDefs[j].name)
+        f << enclose("td align=\"left\" nowrap", true) << (j == I_WOOD_OR_STONE ? "stone or wood" : ItemDefs[j].name)
           << '\n' << enclose("td", false);
         f << enclose("td align=\"left\" nowrap", true) << pS->get().name << " (" << ObjectDefs[i].level << ")\n"
           << enclose("td", false);
@@ -2673,7 +2673,7 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("tr", true);
         f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].name << '\n' << enclose("td", false);
         f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].cost << '\n' << enclose("td", false);
-        f << enclose("td align=\"left\" nowrap", true) << (j == I_WOOD_OR_STONE ? "wood or stone" : ItemDefs[j].name)
+        f << enclose("td align=\"left\" nowrap", true) << (j == I_WOOD_OR_STONE ? "stone or wood" : ItemDefs[j].name)
           << '\n' << enclose("td", false);
         f << enclose("td align=\"left\" nowrap", true) << pS->get().name;
         if (ObjectDefs[i].level > 1)
@@ -2695,7 +2695,7 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
       << "buildings, the Cost is the number of man-months of labor and also the number of units of raw "
       << "material required to complete the structure. ";
     if (!(ItemDefs[I_WOOD].flags & ItemType::DISABLED) && !(ItemDefs[I_STONE].flags & ItemType::DISABLED))
-        f << "You can use two different materials (wood or stone) to construct most trade structures. ";
+        f << "You can use two different materials (stone or wood) to construct most trade structures. ";
     f << "It is possible that there are structures not listed above which require either advanced resources "
       << "to build or which increase the production of advanced resources.  The skill description for a skill "
       << "will always note if new structures may be built based on knowing that skill.\n"
@@ -2754,7 +2754,7 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
             f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].name << '\n' << enclose("td", false);
             f << enclose("td align=\"left\" nowrap", true) << ObjectDefs[i].cost << '\n' << enclose("td", false);
             f << enclose("td align=\"left\" nowrap", true)
-              << (j == I_WOOD_OR_STONE ? "wood or stone" : ItemDefs[j].name) << '\n'
+              << (j == I_WOOD_OR_STONE ? "stone or wood" : ItemDefs[j].name) << '\n'
               << enclose("td", false);
             f << enclose("td align=\"left\" nowrap", true) << pS->get().name << " (" << ObjectDefs[i].level << ")\n"
               << enclose("td", false);
@@ -2799,16 +2799,19 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << anchor("economy_ships") << '\n';
         f << enclose("h3", true) << "Ships:\n" << enclose("h3", false);
         f << enclose("p", true)
-            << "Ships are constructed similarly to buildings, with a few small differences. "
-            << "Firstly, they tend to be constructed out of wood, not stone. Secondly, their "
-            << "construction tends to depend on the Shipbuilding skill, not the Building skill. "
-            << "Thirdly, while unfinished buildings appear in the region, and may be entered by "
-            << "other units, unfinished ships appear only in their builder's inventory until "
-            << "they are complete.  If the builder " << url("#move", "MOVE") << "s or they are in "
-            << "a fleet that " << url("#sail", "SAIL") << "s while they have an unfinished ship "
-            << "in their possession, the ship will be discarded and lost. Finally, ships are "
-            << "never interacted with as objects directly, but when completed are placed in fleets. "
-            << "Fleets may contain one or more ships, and may be entered like other buildings.\n"
+            << "Use " << url("#build", "BUILD") << " to construct a ship. Each ship type has its own material "
+            << "requirements and skill level. Check the relevant skill description for the recipe. Seagoing ships "
+            << "are built in coastal or lakeside regions. An unfinished ship remains in the builder's inventory. "
+            << "The inventory shows the work still needed, for example &quot;unfinished Galleon needs 45 [GALL]&quot;. "
+            << "The builder's faction sees the requested name, if any, in its shipbuilding events. "
+            << "The name becomes visible as the fleet name if completion creates a new fleet. If the builder "
+            << url("#move", "MOVE") << "s or travels with a "
+            << "fleet that " << url("#sail", "SAIL") << "s, the unfinished ship and its name are lost. "
+            << "When a dead unit's unfinished ship passes to a unit of the same faction that already has "
+            << "one of that type, the hull with less work remaining survives and keeps its own name. "
+            << "If both need the same amount of work, the recipient keeps its hull and name. "
+            << "Completed ships are placed in fleets, which can contain one or more ships. Units enter fleets "
+            << "the same way they enter buildings.\n"
             << enclose("p", false);
         f << enclose("p", true);
         if (Globals->FACTION_LIMIT_TYPE == GameDefs::FACLIM_FACTION_TYPES) {
@@ -2816,7 +2819,7 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
                 f << "Any faction ";
             else
                 f << "Only " << (Globals->FACTION_ACTIVITY == FactionActivityRules::DEFAULT ? "Trade" : "Martial")
-                  << " factions can issue ";
+                  << " factions ";
             f << "can issue " << url("#build", "BUILD") << " orders. ";
         }
         f << "Here is a table of the various ship types:\n"
@@ -2876,9 +2879,9 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("center", false);
 
         f << enclose("p", true) << "The capacity of a ship is the maximum weight that the ship may have aboard "
-          << "and still move. The cost is both the man-months of labor and the number of units of material required "
-          << "to complete the ship. The sailors are the number of skill levels of the Sailing skill that must be "
-          << "aboard the ship (and issuing the " << url("#sail", "SAIL") << " order) in order for the ship to sail.\n"
+          << "and still move. Cost is the amount of construction work needed. The recipe for the ship type "
+          << "specifies the materials consumed during that work. Sailors are the number of skill levels of Sailing "
+          << "that must be aboard and issuing the " << url("#sail", "SAIL") << " order for the ship to sail.\n"
           << enclose("p", false);
 
         f << enclose("p", true) << "When a ship is built, if its builder is already the owner of a fleet, then "
@@ -4187,49 +4190,67 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
 
     f << enclose(class_tag("div", "rule"), true) << '\n' << enclose("div", false);
     f << anchor("build") << '\n';
-    f << enclose("h4", true) << "BUILD\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type]\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type] WOOD\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type] STONE\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD HELP [unit]\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD COMPLETE\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type] COMPLETE\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type] WOOD COMPLETE\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD [object type] STONE COMPLETE\n" << enclose("h4", false);
-    f << enclose("h4", true) << "BUILD HELP [unit] COMPLETE\n" << enclose("h4", false);
-    f << enclose("p", true) << "BUILD given with no parameters causes the unit to perform work on "
-      << (may_sail ? "an unfinished ship it possesses, or on ": "") << "the object that it is currently inside.  "
-      << "BUILD given with an [object type] (such as \"Tower\" or \"Galleon\") instructs the unit to begin work "
-      << "on a new object of the type given. The final form instructs the unit to assist the target unit in its "
-      << "current building task, even if that task was begun this same turn. This help will be rejected if the "
-      << "unit you are trying to help does not consider you to be friendly.\n"
+    f << enclose("h4", true) << "BUILD [object type] [WOOD | STONE] [NAME &quot;name&quot;] [COMPLETE]\n"
+      << enclose("h4", false);
+    f << enclose("h4", true) << "BUILD HELP unit [WOOD | STONE] [COMPLETE]\n" << enclose("h4", false);
+    f << enclose("p", true) << "BUILD with no arguments works on "
+      << (may_sail ? "an unfinished ship in the unit's inventory first, or on " : "")
+      << "the structure the unit is inside. BUILD COMPLETE uses the same target selection. "
+      << "Specify an object type to start a new project. Put multiword types in double quotes, "
+      << "as in &quot;Town Hall&quot;. Put the optional keywords in any order after the type or HELP unit target, "
+      << "if present.\n" << enclose("p", false);
+    f << enclose("p", true) << "Use BUILD HELP when another unit in the region is building, even if it starts "
+      << "that turn. The builder must consider the helper friendly. Each helper uses its own skill and available "
+      << "materials. For a building that accepts both materials, a helper can choose which one to use. "
+      << "Only the builder can supply NAME.\n" << enclose("p", false);
+    f << enclose("p", true) << "Some buildings, including farms and mines, accept either stone or wood. "
+      << "By default the unit uses available stone first, then wood. Specify WOOD or STONE to use only that "
+      << "material for these buildings. If that material is unavailable, the order cannot make progress. "
+      << "Without an object type, BUILD WOOD or BUILD STONE works on the structure the unit is inside. ";
+    if (may_sail) {
+        f << "Ships use their fixed recipes and ignore WOOD or STONE. The order checker warns if you specify "
+          << "a material with an explicit ship type. In the turn report, the message appears under "
+          << "&quot;Errors during turn:&quot; "
+          << "for both an explicit ship type and BUILD HELP on a ship. ";
+    }
+    f << "To switch materials, replace the repeated order with a BUILD order that specifies the new material.\n"
       << enclose("p", false);
-    f << enclose("p", true) << "Some buildings (such as farms, mines and sawmills) can be built from either wood "
-      << "or stone. By default the unit will use whatever is available, consuming stone before wood. You can "
-      << "specify WOOD or STONE after the object type to restrict which material is used. If the preferred "
-      << "material is not available, the order will fail with an error.\n"
-      << enclose("p", false);
-    f << enclose("p", true) << "The variants with COMPLETE instruct the unit to continue with the same build order "
-      << "and repeat it the next month if the built object is not yet complete.  In the case of BUILD [object "
-      << "type] COMPLETE, the unit will remain in the current building if it is not complete, and it is the same "
-      << "type as the one specified, otherwise it will start a new object of the type specified."
-      << enclose("p", false);
+    f << enclose("p", true) << "COMPLETE generates an order for the next month while the project remains unfinished "
+      << "and the current order can continue. The repeated order keeps any WOOD or STONE choice. A BUILD order "
+      << "with an explicit building type continues the unfinished building of that type if the unit is "
+      << "already inside it. Otherwise, it starts a new building.\n" << enclose("p", false);
+    f << enclose("p", true) << "Specify the building or ship type when using NAME. Put multiword names in double quotes. "
+      << "Buildings keep their names when construction resumes. A new Town Hall defaults to its settlement's "
+      << "name followed by Council House, as in Caelaia Council House. Use NAME to override the default. "
+      << "Existing Town Halls keep their names when the settlement is renamed.\n" << enclose("p", false);
+    if (may_sail) {
+        f << enclose("p", true) << "The first name applied during ship construction stays with the ship across "
+          << "turns. It names the fleet if completion creates one. A fleet the ship joins keeps its name. "
+          << "BUILD HELP with COMPLETE repeats only if the builder's BUILD order is still active and its "
+          << "ship is unfinished.\n"
+          << enclose("p", false);
+    }
     f << enclose("p", true) << "Examples:\n" << enclose("p", false);
-    f << example_start("To build a new tower.")
-      << "BUILD Tower\n"
+    f << example_start("Start a named tower and keep building until it is complete.")
+      << "BUILD Tower NAME \"East Watch\" COMPLETE\n"
       << example_end();
-    f << example_start("To help unit 5789 build a structure.")
-      << "BUILD HELP 5789\n"
+    f << example_start("Work on the current structure using only stone.")
+      << "BUILD STONE\n"
       << example_end();
-    f << example_start("To start a new castle and continue building until it is complete.")
-      << "BUILD Castle COMPLETE\n"
+    f << example_start("Switch a repeated build on the current structure to wood.")
+      << "BUILD WOOD COMPLETE\n"
       << example_end();
-    f << example_start("To build a farm using only wood.")
-      << "BUILD Farm WOOD\n"
+    f << example_start("Help unit 5789 build a structure, using only wood.")
+      << "BUILD HELP 5789 COMPLETE WOOD\n"
       << example_end();
-    f << example_start("To build a sawmill using only stone, repeating until complete.")
-      << "BUILD Sawmill STONE COMPLETE\n"
+    f << example_start("Build or continue a farm using only stone until complete.")
+      << "BUILD Farm STONE COMPLETE\n"
       << example_end();
+    if (may_sail) {
+        f << example_start("Build a longship and request North Star as the name of its new fleet.")
+          << "BUILD Longship COMPLETE NAME \"North Star\"\n"
+          << example_end();
+    }
 
     f << enclose(class_tag("div", "rule"), true) << '\n' << enclose("div", false);
     f << anchor("buy") << '\n';
@@ -4721,7 +4742,8 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
       << enclose("p", false);
     f << enclose("p", true) << "Unfinished ships are given like other items, although a unit may only have one "
       << "unfinished ship of a given type at a time. To give unfinished ships, add the \"UNFINISHED\" keyword to the "
-      << "beginning of the [item] specifier.\n"
+      << "beginning of the [item] specifier. The ship keeps its progress and any requested name when it changes "
+      << "hands. Abandoning it discards both.\n"
       << enclose("p", false);
     f << enclose("p", true) << "Completed ships which are part of a fleet may be given too; the owner of the fleet "
       << "they are currently in must issue the " << url("#give", "GIVE") << " order, and give the ships to the "
@@ -5366,7 +5388,8 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
         f << enclose("p", true) << "Attempt to steal as much as possible of the specified item from "
           << "the specified unit. The order may only be issued by a one-man unit.\n"
           << enclose("p", false);
-        f << enclose("p", true) << "A unit may only attempt to steal from a unit which is able to be seen.\n"
+        f << enclose("p", true) << "A unit may only attempt to steal from a unit it can see. "
+          << "Unfinished ships cannot be stolen.\n"
           << enclose("p", false);
         f << enclose("p", true) << "Examples:\n" << enclose("p", false);
         f << example_start("Steal silver from unit 123.")
@@ -5402,6 +5425,9 @@ int Game::generate_rules(const std::string& rules, const std::string& css, const
       << "the direction of transfer is reversed, and with the extra condition that a unit may only TAKE from another "
       << "unit in the same faction. Since that makes TAKE FROM [unit] UNIT pointless, that form of the "
       << url("#give", "GIVE") << " order is not supported.\n"
+      << enclose("p", false);
+    f << enclose("p", true) << "To take an unfinished ship, use UNFINISHED before the ship type. "
+      << "For example, TAKE FROM 4573 1 UNFINISHED Longship. The ship keeps its progress and requested name.\n"
       << enclose("p", false);
     f << enclose("p", true) << "The TAKE order is primarily intended to make automated delivery caravans less "
       << "prone to generating errors, as they can use TAKE to collect the appropriate goods only when they are "

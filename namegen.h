@@ -33,6 +33,7 @@
 #include <vector>
 
 enum class DungeonType;
+class TownInfo;
 
 const std::vector<std::string> &dungeonNamePool(DungeonType type);
 std::string getDungeonName(DungeonType type, int id, const std::set<std::string> &used);
@@ -56,8 +57,7 @@ std::string getRoadName(int objectType, int race);
 // Caravanserai names — culturally themed trade waystation names
 std::string getCaravanseraiName(int race);
 
-// Town Hall names — culturally themed civic building names (council/court/forum)
-std::string getTownHallName(int race);
+std::string getTownHallName(const TownInfo *town);
 
 // Lair names with monster-specific and ethnicity-specific variants
 std::string getLairName(int lairType, int monsterType, int race);

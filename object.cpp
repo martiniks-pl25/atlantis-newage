@@ -852,7 +852,7 @@ std::string object_description(int obj)
             if (buildable) {
                 temp += " Repair of damage is accomplished at a rate of " + std::to_string(o->maintFactor) +
                     " damage units per unit of " +
-                    (o->item == I_WOOD_OR_STONE ? "wood or stone." : ItemDefs[o->item].name);
+                    (o->item == I_WOOD_OR_STONE ? "stone or wood" : ItemDefs[o->item].name) + ".";
             }
         }
     }

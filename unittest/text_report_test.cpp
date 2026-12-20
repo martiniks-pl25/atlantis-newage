@@ -7,6 +7,7 @@ using json = nlohmann::json;
 #include "../text_report_generator.hpp"
 
 #include <sstream>
+#include <regex>
 #include <string>
 
 namespace ut = boost::ut;
@@ -107,6 +108,29 @@ static string generate_report(const json& report) {
 ut::suite<"Text Report Descriptions"> text_report_description_suite = []
 {
   using namespace ut;
+
+  "Unfinished ships show remaining work alongside ordinary inventory"_test = []
+  {
+    auto report = build_description_report(json(), json());
+    auto& inventory = report["regions"][0]["units"][0]["items"];
+    inventory.push_back({
+      { "name", "Galleon" }, { "plural", "Galleons" }, { "tag", "GALL" },
+      { "unfinished", true }, { "needs", 45 },
+      { "construction_name", "Black Pearl" }
+    });
+    inventory.push_back({
+      { "name", "wood" }, { "plural", "wood" }, { "tag", "WOOD" }, { "amount", 4 }
+    });
+
+    const string named_report = regex_replace(generate_report(report), regex("\\s+"), " ");
+    expect(named_report.find("leader [LEAD], unfinished Galleon needs 45 [GALL], 4 wood [WOOD]") != string::npos);
+    expect(named_report.find("Black Pearl") == string::npos);
+    expect(named_report.find('%') == string::npos);
+
+    inventory[1].erase("construction_name");
+    const string legacy_report = regex_replace(generate_report(report), regex("\\s+"), " ");
+    expect(legacy_report == named_report);
+  };
 
   "a description ending in a period does not double the terminating period"_test = []
   {

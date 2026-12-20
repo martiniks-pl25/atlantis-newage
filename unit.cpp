@@ -6,12 +6,18 @@
 #include <stack>
 #include <vector>
 #include <iostream>
+#include <string_view>
 #include "string_filters.hpp"
 #include "strings_util.hpp"
 #include "external/nlohmann/json.hpp"
 using json = nlohmann::json;
 
 using namespace std;
+
+namespace {
+// Reserved prefix for extension rows in the counted visited section.
+constexpr std::string_view unfinished_ship_name_prefix = "@BUILD_SHIP_NAME:1:";
+}
 
 UnitId::UnitId()
 {
@@ -319,10 +325,13 @@ void Unit::UpdateMonsterDescription()
     describe = desc + " " + loot_info;
 }
 
+/**
+ * @brief Writes the unit save record, including names for unfinished ships it still holds.
+ * @param f Save stream.
+ * @note Ship names are tagged rows in the counted visited section.
+ */
 void Unit::Writeout(ostream& f)
 {
-    set<string>::iterator it;
-
     f << name << '\n';
     f << (describe.empty() ? "none" : describe) << '\n';
     f << num << '\n';
@@ -344,12 +353,32 @@ void Unit::Writeout(ostream& f)
     f << (combat != -1 ? SkillDefs[combat].abbr : "NO_SKILL") << '\n';
     f << savedmovement << '\n';
     f << savedmovedir << '\n';
-    f << visited.size() << '\n';
-    for (it = visited.begin(); it != visited.end(); it++) {
-        f << it->c_str() << '\n';
+
+    const auto has_unfinished_ship_name = [this](const auto& entry) {
+        const auto& [item, ship_name] = entry;
+        return item > 0 && item < NITEMS && (ItemDefs[item].type & IT_SHIP)
+            && items.GetNum(item) > 0 && !ship_name.empty() && ship_name.find_first_of("\r\n") == string::npos;
+    };
+    const auto ship_name_count = count_if(
+        unfinished_ship_names.begin(), unfinished_ship_names.end(), has_unfinished_ship_name);
+    f << visited.size() + ship_name_count << '\n';
+    for (const auto& location : visited) {
+        f << location.c_str() << '\n';
+    }
+
+    for (const auto& entry : unfinished_ship_names) {
+        if (has_unfinished_ship_name(entry)) {
+            f << unfinished_ship_name_prefix << ItemDefs[entry.first].abr << ' ' << entry.second << '\n';
+        }
     }
 }
 
+/**
+ * @brief Loads a legacy unit record or a unit record with unfinished ship names.
+ * @param f Save stream positioned at the start of the unit.
+ * @param facs Factions available to resolve the unit's owner.
+ * @see Unit::Writeout
+ */
 void Unit::Readin(istream& f, std::list<Faction *>& facs)
 {
     std::string str;
@@ -405,9 +434,20 @@ void Unit::Readin(istream& f, std::list<Faction *>& facs)
     f >> savedmovedir;
 
     f >> i;
+    unfinished_ship_names.clear();
     while (i-- > 0) {
         std::getline(f >> ws, str);
-        visited.insert(str);
+        if (!str.starts_with(unfinished_ship_name_prefix)) {
+            visited.insert(str);
+            continue;
+        }
+        const auto item_start = unfinished_ship_name_prefix.size();
+        const auto separator = str.find(' ', item_start);
+        if (separator == string::npos || separator + 1 == str.size()) continue;
+        const int item = lookup_item(str.substr(item_start, separator - item_start));
+        if (item > 0 && (ItemDefs[item].type & IT_SHIP) && items.GetNum(item) > 0) {
+            unfinished_ship_names[item] = str.substr(separator + 1);
+        }
     }
 }
 
@@ -879,6 +919,13 @@ void Unit::build_json_report(
                 if (def.type & IT_SHIP) {
                     item_obj["unfinished"] = true;
                     item_obj["needs"] = item->num;
+                    // The report caller reserves observation -1 for the owning faction.
+                    if (my_unit) {
+                        const auto construction_name = unfinished_ship_names.find(item->type);
+                        if (construction_name != unfinished_ship_names.end() && !construction_name->second.empty()) {
+                            item_obj["construction_name"] = construction_name->second;
+                        }
+                    }
                 } else {
                     item_obj["amount"] = item->num;
                 }
@@ -2974,6 +3021,7 @@ void Unit::MoveUnit(Object *toobj)
     }
 }
 
+/// @brief Removes all unfinished ship items and their saved construction names.
 void Unit::DiscardUnfinishedShips() {
     int discard = 0;
     // remove all unfinished ship-type items
@@ -2983,6 +3031,7 @@ void Unit::DiscardUnfinishedShips() {
             items.SetNum(i,0);
         }
     }
+    unfinished_ship_names.clear();
     if (discard > 0) event("discards all unfinished ships.", "discard");
 }
 

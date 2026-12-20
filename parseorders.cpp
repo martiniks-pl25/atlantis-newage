@@ -10,6 +10,7 @@
 #include "string_parser.hpp"
 #include "string_filters.hpp"
 
+#include <memory>
 #include <string>
 
 using namespace std;
@@ -1194,12 +1195,17 @@ void Game::ProcessStealOrder(Unit *u, parser::string_parser& parser, orders_chec
         return;
     }
 
-    if (checker) {
+    int i = parse_enabled_item(token);
+    if (i >= 0 && (ItemDefs[i].type & IT_SHIP)) {
+        parse_error(checker, u, 0, "STEAL: Cannot steal unfinished ships.");
         delete id;
         return;
     }
 
-    int i = parse_enabled_item(token);
+    if (checker) {
+        delete id;
+        return;
+    }
 
     if (i == -1) {
         u->error("STEAL: Bad item given.");
@@ -1424,14 +1430,9 @@ void Game::ProcessEnterOrder(Unit *u, parser::string_parser& parser, orders_chec
 BuildOrder* Game::ProcessBuildHelp(Unit *unit, parser::string_parser& parser, orders_check *checker)
 {
     UnitId *target = parse_unit(parser);
-    if (checker) {
-        delete target;
-        return new BuildOrder;
-    }
-
     if (!target || target->unitnum == -1) {
-        if(target) delete target;
-        unit->error("BUILD: Non-existent unit to help.");
+        delete target;
+        parse_error(checker, unit, 0, "BUILD: HELP requires a valid unit identifier.");
         return nullptr;
     }
 
@@ -1448,7 +1449,7 @@ BuildOrder* Game::ProcessBuildShip(Unit *unit, int object_type, orders_check *ch
     int flying = ItemDefs[shipType].fly;
     ARegion *region = unit->object->region;
     if (!region->IsCoastalOrLakeside() && flying <= 0) {
-        unit->error("BUILD: Can't build ship in non-coastal or lakeside region.");
+        unit->error("BUILD: This ship requires a coastal or lakeside region.");
         return nullptr;
     }
 
@@ -1547,60 +1548,96 @@ BuildOrder *Game::ProcessContinuedBuild(Unit *unit, orders_check *checker)
     return order;
 }
 
+/**
+ * @brief Parses a BUILD target and its optional material, name and repeat flag.
+ * @param unit Builder issuing the order.
+ * @param parser Argument tokens after BUILD.
+ * @param checker Optional order syntax checker.
+ * @note With a material and no target, work applies to the current building.
+ */
 void Game::ProcessBuildOrder(Unit *unit, parser::string_parser& parser, orders_check *checker)
 {
-    unit->build = 0;
-    BuildOrder *order = nullptr;
-
     parser::token token = parser.get_token();
-
-    if (!token || token == "complete") {
-        order = ProcessContinuedBuild(unit, checker);
-    } else if (token == "help") {
-        order = ProcessBuildHelp(unit, parser, checker);
-    } else if (token != "complete") {
-        int object_type = parse_object(token, true);
-        order = ProcessBuildObject(unit, object_type, checker);
-    }
-
-    // the underlying functions shoulld handle any errors.
-    if (!order) return;
-
-    // If we processed everything else, now check for optional material and complete keyword
-    if (token != "complete") {
+    const bool helping = token == "help";
+    const bool typed = token && !helping && token != "complete" && token != "wood" &&
+                       token != "stone" && token != "name";
+    int object_type = -1;
+    unique_ptr<BuildOrder> order;
+    if (helping) {
+        order.reset(ProcessBuildHelp(unit, parser, checker));
+        if (!order) return;
+        token = parser.get_token();
+    } else if (typed) {
+        object_type = parse_object(token, true);
         token = parser.get_token();
     }
 
-    // Check for optional material preference (WOOD or STONE) for I_WOOD_OR_STONE buildings
-    if (token && token != "complete") {
-        if (token == "wood") {
-            order->preferred_material = I_WOOD;
-            token = parser.get_token();
-        } else if (token == "stone") {
-            order->preferred_material = I_STONE;
-            token = parser.get_token();
+    int material = -1;
+    string initial_name;
+    bool complete = false;
+    for (; token; token = parser.get_token()) {
+        if ((token == "wood" || token == "stone") && material == -1) {
+            material = token == "wood" ? I_WOOD : I_STONE;
+        } else if (token == "complete" && !complete) {
+            complete = true;
+        } else if (token == "name" && initial_name.empty()) {
+            auto name = parser.get_token();
+            if (helping || !name) {
+                parse_error(checker, unit, 0, helping
+                    ? "BUILD: NAME is unavailable with HELP."
+                    : "BUILD: Supply a name after NAME.");
+                return;
+            }
+            initial_name = name.get_string() | filter::legal_characters;
+            if (initial_name.empty()) {
+                parse_error(checker, unit, 0, "BUILD: Illegal name.");
+                return;
+            }
+        } else {
+            parse_error(checker, unit, 0, "BUILD: Unexpected keyword '" + token.get_string() + "'.");
+            return;
         }
     }
 
-    // Warn if material preference was given for a building that doesn't support it
-    if (order->preferred_material != -1 && order->new_building != -1) {
-        if (ObjectDefs[order->new_building].item != I_WOOD_OR_STONE) {
-            parse_error(checker, unit, 0,
-                "BUILD: " + ObjectDefs[order->new_building].name +
-                " does not use wood or stone -- material preference ignored.");
-            order->preferred_material = -1;
-        }
-    }
-
-    if (token && token != "complete") {
-        parse_error(checker, unit, 0, "BUILD: Unknown keyword '" + token.get_string() + "'.");
-        delete order;
+    if (!typed && !initial_name.empty()) {
+        parse_error(checker, unit, 0, "BUILD: NAME requires a building or ship type.");
         return;
     }
 
-    if (token == "complete" && !checker) {
-        order->until_complete = true;
+    const int previous_build = unit->build;
+    unit->build = 0;
+    if (typed) {
+        order.reset(ProcessBuildObject(unit, object_type, checker));
+    } else if (!helping) {
+        if (material == -1) order.reset(ProcessContinuedBuild(unit, checker));
+        else order = make_unique<BuildOrder>();
     }
+    if (!order) {
+        unit->build = previous_build;
+        return;
+    }
+
+    if (material != -1 && typed && object_type < -1) {
+        const auto& ship_name = ItemDefs[std::abs(object_type + 1)].name;
+        const string message = "BUILD: " + ship_name + " uses its own recipe. WOOD or STONE is ignored.";
+        if (checker) {
+            checker->check_file << indent::push_indent(0) << "\n\n*** Warning: " << message << " ***\n"
+                                << indent::pop_indent();
+        } else {
+            unit->error(message);
+        }
+        material = -1;
+    } else if (material != -1 && order->new_building != -1 &&
+        ObjectDefs[order->new_building].item != I_WOOD_OR_STONE) {
+        parse_error(checker, unit, 0,
+            "BUILD: " + ObjectDefs[order->new_building].name +
+            " has a fixed material requirement. The material preference is ignored.");
+        material = -1;
+    }
+
+    order->preferred_material = material;
+    order->initial_name = std::move(initial_name);
+    order->until_complete = complete && !checker;
 
     // Check that the unit isn't doing anything else important
     bool monthtaxing = (Globals->TAX_PILLAGE_MONTH_LONG && (unit->taxing == TAX_TAX || unit->taxing == TAX_PILLAGE));
@@ -1611,7 +1648,7 @@ void Game::ProcessBuildOrder(Unit *unit, parser::string_parser& parser, orders_c
 
     // Reset taxation status if taxing is a month-long order
     if (Globals->TAX_PILLAGE_MONTH_LONG) unit->taxing = TAX_NONE;
-    unit->monthorders = order;
+    unit->monthorders = order.release();
 }
 
 void Game::ProcessAttackOrder(Unit *u, parser::string_parser& parser, orders_check *checker)

@@ -71,6 +71,34 @@ static void kill_starting_unit(UnitTestHelper &helper, Faction *fac) {
 ut::suite<"StealOrder"> steal_order_suite = [] {
     using namespace ut;
 
+    "Runtime rejects stealing an unfinished ship without altering either unit"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        Faction *thieves = helper.create_faction("Thieves");
+        Faction *builders = helper.create_faction("Shipwrights");
+        ARegion *region = helper.get_region(0, 0, 0);
+        Unit *thief = helper.create_unit(thieves, region);
+        Unit *target = helper.create_unit(builders, region);
+        target->items.SetNum(I_LONGSHIP, 5);
+        target->unfinished_ship_names[I_LONGSHIP] = "Silver Wake";
+
+        set_steal_order(thief, target, I_LONGSHIP);
+        helper.run_steal_orders();
+
+        expect(thieves->errors.size() == 1_ul);
+        if (!thieves->errors.empty()) {
+            expect(thieves->errors.front().message == "STEAL: Cannot steal unfinished ships.");
+        }
+        expect(stealth_days(thief) == 0_i);
+        expect(thief->items.GetNum(I_LONGSHIP) == 0_i);
+        expect(thief->unfinished_ship_names.empty());
+        expect(target->items.GetNum(I_LONGSHIP) == 5_i);
+        if (expect(target->unfinished_ship_names.contains(I_LONGSHIP))) {
+            expect(eq(target->unfinished_ship_names.at(I_LONGSHIP), std::string("Silver Wake")));
+        }
+    };
+
     // ------------------------------------------------------------------
     // Case 1: steal from own faction — error, no XP
     // ------------------------------------------------------------------

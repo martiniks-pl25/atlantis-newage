@@ -752,6 +752,8 @@ void ARegion::SetGateStatus(int month)
     }
 }
 
+/// @brief Moves a dead unit to hell and passes eligible inventory to a local faction unit.
+/// @note For duplicate unfinished hulls, the recipient keeps the one with less work remaining and wins ties.
 void ARegion::Kill(Unit *u)
 {
     Unit *first = nullptr;
@@ -770,29 +772,28 @@ void ARegion::Kill(Unit *u)
     if (first) {
         // give u's stuff to first
         for(auto i : u->items) {
-            if (ItemDefs[i->type].type & IT_SHIP && first->items.GetNum(i->type) > 0) {
-                if (first->items.GetNum(i->type) > i->num)
-                    first->items.SetNum(i->type, i->num);
+            if (IsSoldier(i->type)) continue;
+            const int previous = first->items.GetNum(i->type);
+            const bool unfinished_ship = ItemDefs[i->type].type & IT_SHIP;
+            if (unfinished_ship && previous > 0 && previous <= i->num) continue;
+
+            first->items.SetNum(i->type, unfinished_ship ? i->num : previous + i->num);
+            if ((!unfinished_ship || previous <= 0) && TerrainDefs[type].similar_type == R_OCEAN &&
+                first->object->type == O_DUMMY &&
+                !first->CanReallySwim()) {
+                first->items.SetNum(i->type, previous);
                 continue;
             }
-            if (!IsSoldier(i->type)) {
-                first->items.SetNum(i->type, first->items.GetNum(i->type) + i->num);
-                // If we're in ocean and not in a structure, make sure that
-                // the first unit can actually hold the stuff and not drown
-                // If the item would cause them to drown then they won't
-                // pick it up.
-                if (TerrainDefs[type].similar_type == R_OCEAN) {
-                    if (first->object->type == O_DUMMY) {
-                        if (!first->CanReallySwim()) {
-                            first->items.SetNum(i->type, first->items.GetNum(i->type) - i->num);
-                        }
-                    }
-                }
+
+            if (unfinished_ship) {
+                first->unfinished_ship_names.erase(i->type);
+                first->unfinished_ship_names.insert(u->unfinished_ship_names.extract(i->type));
             }
         }
         // clean up the item list
         std::for_each(u->items.begin(), u->items.end(), [](Item *item) { delete item; });
         u->items.clear();
+        u->unfinished_ship_names.clear();
     }
 
     u->MoveUnit(0);

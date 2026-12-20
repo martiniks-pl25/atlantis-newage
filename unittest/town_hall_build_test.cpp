@@ -5,7 +5,9 @@ using json = nlohmann::json;
 
 #include "game.h"
 #include "gamedata.h"
+#include "namegen.h"
 #include "object.h"
+#include "rng.hpp"
 #include "testhelper.hpp"
 
 namespace ut = boost::ut;
@@ -48,6 +50,8 @@ ut::suite<"Town Hall Build"> town_hall_build_suite = [] {
         Unit *leader = helper.get_first_unit(faction);
         ARegion *r = leader->object->region;
         expect(r->town != nullptr) << "starting region must have a settlement";
+        if (!r->town) return;
+        r->town->name = "old NorthGate";
 
         leader->items.SetNum(I_WOOD, 30);
         helper.set_skill_level(leader, S_BUILDING, 3);
@@ -64,6 +68,63 @@ ut::suite<"Town Hall Build"> town_hall_build_suite = [] {
         expect(faction->errors.size() == 0_ul) << "no errors expected when building first Town Hall";
         expect(r->objects.size() == before + 1) << "a new building object must be created";
         expect(count_town_halls(r) == 1_ul) << "exactly one Town Hall must exist";
+        const auto suffix = " [" + to_string(leader->object->num) + "]";
+        expect(leader->object->name == "old NorthGate Council House" + suffix);
+
+        r->town->name = "New Northgate";
+        helper.run_auto_name_buildings();
+        expect(leader->object->name == "old NorthGate Council House" + suffix);
+    };
+
+    "An explicit Town Hall name takes precedence over the settlement default"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        Faction *faction = helper.create_faction("Test Faction");
+        Unit *leader = helper.get_first_unit(faction);
+        leader->items.SetNum(I_WOOD, 30);
+        helper.set_skill_level(leader, S_BUILDING, 3);
+
+        stringstream ss;
+        ss << "#atlantis " << faction->num << " \"mypassword\"\n"
+           << "unit " << leader->num << "\nbuild \"Town Hall\" name \"The Commons\"\n";
+        helper.parse_orders(faction->num, ss, nullptr);
+        helper.run_month_orders();
+        helper.run_auto_name_buildings();
+
+        expect(leader->object->type == O_TOWN_HALL);
+        expect(leader->object->name == "The Commons [" + to_string(leader->object->num) + "]");
+        expect(faction->errors.empty());
+    };
+
+    "Town Hall placeholder names use the settlement or the Council House fallback"_test = [] {
+        UnitTestHelper helper;
+        helper.initialize_game();
+        helper.setup_turn();
+        Faction *faction = helper.create_faction("Test Faction");
+        ARegion *r = helper.get_first_unit(faction)->object->region;
+        ARegion *wild = find_wilderness(helper);
+        expect(r->town != nullptr && wild != nullptr);
+        if (!r->town || !wild) return;
+
+        helper.create_building(r, nullptr, O_TOWN_HALL);
+        helper.create_building(wild, nullptr, O_TOWN_HALL);
+        Object *hall = r->objects.back();
+        Object *wild_hall = wild->objects.back();
+        const auto suffix = " [" + to_string(hall->num) + "]";
+        r->town->name = "old NorthGate";
+        helper.run_auto_name_buildings();
+        expect(hall->name == "old NorthGate Council House" + suffix);
+        expect(wild_hall->name == "Council House [" + to_string(wild_hall->num) + "]");
+
+        r->town->name.clear();
+        hall->set_name("Building");
+        helper.run_auto_name_buildings();
+        expect(hall->name == "Council House" + suffix);
+
+        hall->set_name("Khuz Thrum Zal");
+        helper.run_auto_name_buildings();
+        expect(hall->name == "Khuz Thrum Zal" + suffix);
     };
 
     "Cannot build a second Town Hall in the same region"_test = [] {
@@ -155,10 +216,7 @@ ut::suite<"Town Hall Build"> town_hall_build_suite = [] {
         expect(any_error_contains(faction, "can only be built in settlements"));
     };
 
-    "Other buildings are not auto-named via the Town Hall name generator"_test = [] {
-        // Town Hall has its own word lists. Other buildings (Tower, production
-        // buildings, etc.) must not use them — this test guards the type-check
-        // routing in AddNewBuildings/AutoNameBuildings.
+    "Towers use their own default names"_test = [] {
         UnitTestHelper helper;
         helper.initialize_game();
         helper.setup_turn();
@@ -174,7 +232,10 @@ ut::suite<"Town Hall Build"> town_hall_build_suite = [] {
         ss << "unit " << leader->num << "\n";
         ss << "build tower\n";
         helper.parse_orders(faction->num, ss, nullptr);
-        helper.run_month_orders();
+        const auto rng_before_build = rng::generator();
+        const string default_name = getFortressName(ObjectDefs[O_TOWER]);
+        rng::generator() = rng_before_build;
+        helper.game_object().AddNewBuildings(r);
 
         // Find the freshly-created tower.
         Object *tower = nullptr;
@@ -182,17 +243,8 @@ ut::suite<"Town Hall Build"> town_hall_build_suite = [] {
         expect(tower != nullptr) << "tower must be created";
         if (!tower) return;
 
-        // Tower name must not contain Town Hall structural words ("Council",
-        // "Civic", "Borough", "Forum", etc.) — these are reserved for the hall.
-        const std::vector<std::string> hall_only = {
-            "Council", "Civic", "Borough", "Burgher",
-            "Forum",   "Manor",  "Court",
-            "Diwan",   "Majlis", "Saray", "Qasr"
-        };
-        for (const auto& w : hall_only) {
-            expect(tower->name.find(w) == string::npos)
-                << ("tower name '" + tower->name + "' must not include '" + w + "'");
-        }
+        helper.run_auto_name_buildings();
+        expect(tower->name == default_name + " [" + to_string(tower->num) + "]");
     };
 
     "Continuing build of an incomplete Town Hall does not violate one-per-region"_test = [] {

@@ -146,6 +146,8 @@ public:
     void set_skill_level(Unit *unit, int skill, int level);
     // Run Grow() on a specific region (private method, exposed for testing)
     void run_grow(ARegion *region) { region->Grow(); }
+    void run_auto_name_buildings() { game.AutoNameBuildings(); }
+    void give_items() { game.DoGiveOrders(); }
     // Run AutoNameSoloUnits() (private method, exposed for testing)
     void run_auto_name_solo_units() { game.AutoNameSoloUnits(); }
     // Run ProcessDungeons() — dungeon lifecycle (boss death, DYING timer, collapse)

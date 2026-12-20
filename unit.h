@@ -13,6 +13,7 @@ enum class AttitudeType;
 #include "items.h"
 #include "object.h"
 #include <set>
+#include <map>
 #include <string>
 #include <list>
 #include <vector>
@@ -241,6 +242,8 @@ class Unit {
         int routed;
         SkillList skills;
         ItemList items;
+        /// Name of the unfinished ship for each positive ship item ID.
+        std::map<int, std::string> unfinished_ship_names;
         ItemList transport_items;
         int combat;
         int readyItem;

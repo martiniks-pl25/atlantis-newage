@@ -180,14 +180,13 @@ const std::string ShowSkill::Report(Faction *f) const
             break;
         case S_BUILDING:
             if (level > 1) break;
-            str += "This skill deals with the construction of "
-                "fortifications, roads and other buildings, except for "
-                "most trade structures.";
+            str += "Use BUILD to construct fortifications, roads and other buildings that require this skill. "
+                "Most trade structures require a different skill.";
             break;
         case S_SHIPBUILDING:
             if (level > 1) break;
-            str += "This skill deals with the constructions of all types "
-                "of ships.";
+            str += "This skill lets a unit construct ships with BUILD or assist another builder with BUILD HELP. "
+                "Each ship type uses its own recipe. Specify the ship type when using NAME.";
             break;
         case S_ENTERTAINMENT:
             if (level > 1) break;
@@ -1816,13 +1815,13 @@ const std::string ShowSkill::Report(Faction *f) const
                     temp2 += ItemDefs[I_WOOD].abr;
                     temp2 += "]";
                 } else {
-                    temp2 += ItemDefs[I_WOOD].name;
-                    temp2 += " [";
-                    temp2 += ItemDefs[I_WOOD].abr;
-                    temp2 += "] or ";
                     temp2 += ItemDefs[I_STONE].name;
                     temp2 += " [";
                     temp2 += ItemDefs[I_STONE].abr;
+                    temp2 += "] or ";
+                    temp2 += ItemDefs[I_WOOD].name;
+                    temp2 += " [";
+                    temp2 += ItemDefs[I_WOOD].abr;
                     temp2 += "]";
                 }
             } else {

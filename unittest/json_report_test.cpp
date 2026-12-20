@@ -21,6 +21,44 @@ ut::suite<"JSON Report"> json_report_suite = []
 {
   using namespace ut;
 
+  "Unfinished ship remaining work is visible while its construction name stays private"_test = []
+  {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Shipwrights");
+    Unit *builder = helper.get_first_unit(faction);
+    builder->items.SetNum(I_GALLEON, 45);
+    builder->unfinished_ship_names[I_GALLEON] = "Black Pearl";
+
+    const auto report_ship = [builder](int observation) {
+      json report;
+      builder->build_json_report(report, observation, 1, 1, 1, AttitudeType::ALLY, true);
+      for (const auto& item : report["items"]) {
+        if (item.value("tag", "") == ItemDefs[I_GALLEON].abr) return item;
+      }
+      return json::object();
+    };
+
+    const auto owner_ship = report_ship(-1);
+    expect(owner_ship.value("construction_name", "") == std::string("Black Pearl"));
+    expect(owner_ship.value("needs", -1) == 45_i);
+    expect(owner_ship.value("unfinished", false));
+    expect(!owner_ship.contains("progress_percent"));
+
+    const auto foreign_ship = report_ship(10);
+    expect(foreign_ship.value("needs", -1) == 45_i);
+    expect(!foreign_ship.contains("construction_name"));
+
+    builder->unfinished_ship_names.clear();
+    expect(!report_ship(-1).contains("construction_name"));
+
+    Item ship;
+    ship.type = I_GALLEON;
+    ship.num = 45;
+    expect(ship.report(true) == std::string("unfinished Galleon needs 45 [GALL]"));
+  };
+
   "Faction json contains basic faction information"_test = []
   {
     UnitTestHelper helper;

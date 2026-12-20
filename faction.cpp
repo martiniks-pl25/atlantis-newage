@@ -583,7 +583,7 @@ static json object_build_json(int obj) {
     }
     json b;
     if (def.item == I_WOOD_OR_STONE) {
-        b["item"] = "wood or stone"; // player chooses wood or stone
+        b["item"] = "wood or stone"; // Preserve the report value for two-material recipes.
     } else {
         b["item"] = ItemDefs[def.item].abr;
     }

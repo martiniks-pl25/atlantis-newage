@@ -849,280 +849,274 @@ void Game::Run1BuildOrder(ARegion *r, Object *obj, Unit *u)
     u->Practice(sk);
 }
 
-/* Alternate processing for building item-type ship
- * objects and instantiating fleets.
+/**
+ * @brief Format the ship type and pending name for the owner's construction event.
  */
-void Game::RunBuildShipOrder(ARegion *r, Object *obj, Unit *u)
+static std::string owner_ship_construction_description(int ship, const Unit& owner)
 {
-    int ship, skill, level, maxbuild, unfinished, output, percent;
-    AString skname;
+    const auto name = owner.unfinished_ship_names.find(ship);
+    if (name == owner.unfinished_ship_names.end()) return ItemDefs[ship].name;
+    return ItemDefs[ship].name + " \"" + name->second + "\"";
+}
 
-    ship = std::abs(u->build);
-    skill = lookup_skill(ItemDefs[ship].pSkill);
-    level = u->GetSkill(skill);
-
+/**
+ * @brief Apply the owner's shipbuilding work or launch a ship finished by helpers.
+ * @see ShipConstruction, CreateShip
+ */
+void Game::RunBuildShipOrder(ARegion *r, Unit *u)
+{
+    auto *order = static_cast<BuildOrder *>(u->monthorders);
+    const int ship = -u->build;
+    const int skill = lookup_skill(ItemDefs[ship].pSkill);
     if (skill == -1) {
         u->error("BUILD: Can't build " + ItemDefs[ship].name + ".");
+        delete u->monthorders;
+        u->monthorders = nullptr;
         return;
     }
 
-    // get needed to complete
-    maxbuild = 0;
-    if ((u->monthorders) && (u->monthorders->type == O_BUILD)) {
-        BuildOrder *b = dynamic_cast<BuildOrder *>(u->monthorders);
-        maxbuild = b->needtocomplete;
-    }
-    if (maxbuild < 1) {
-        // Our helpers have already finished the hard work, so
-        // just put the finishing touches on the new vessel
-        unfinished = 0;
-        // Also clear our month orders since it's done.
-        delete u->monthorders;
-        u->monthorders = nullptr;
-    } else {
-        output = ShipConstruction(r, u, u, level, maxbuild, ship);
-
+    int unfinished = order->needtocomplete;
+    if (unfinished > 0) {
+        const int remaining = u->items.GetNum(ship);
+        unfinished = remaining > 0 ? remaining : ItemDefs[ship].pMonths;
+        const int output = ShipConstruction(r, u, u, u->GetSkill(skill), unfinished, ship);
         if (output < 1) return;
-
-        // are there unfinished ship items of the given type?
-        unfinished = u->items.GetNum(ship);
-
-        if (unfinished == 0) {
-            // Start a new ship's construction from scratch
-            unfinished = ItemDefs[ship].pMonths;
-            u->items.SetNum(ship, unfinished);
-        }
-
-        // Now reduce unfinished by produced amount
-        unfinished -= output;
-        if (unfinished < 0) unfinished = 0;
+        unfinished = std::max(0, unfinished - output);
     }
-    u->items.SetNum(ship, unfinished);
 
-    // practice
+    order->needtocomplete = unfinished;
+    u->items.SetNum(ship, unfinished);
     u->Practice(skill);
 
+    const auto description = owner_ship_construction_description(ship, *u);
     if (unfinished == 0) {
-        u->event("Finishes building a " + ItemDefs[ship].name + " in " + r->short_print() + ".", "build");
+        u->event("Finishes building a " + description + " in " + r->short_print() + ".", "build");
         CreateShip(r, u, ship);
     } else {
-        percent = 100 * output / ItemDefs[ship].pMonths;
         u->event(
-            "Performs construction work on a " + ItemDefs[ship].name + " (" + to_string(percent) + "%) in " +
-                r->short_print() + ".",
+            "Performs construction work on a " + description + " in " + r->short_print() + ".",
             "build", r
         );
     }
 }
 
+/**
+ * @brief Snapshot the region's units in object order before construction moves them.
+ */
+static std::vector<Unit *> construction_units(const ARegion *r)
+{
+    std::vector<Unit *> units;
+    for (const auto obj : r->objects) {
+        units.insert(units.end(), obj->units.begin(), obj->units.end());
+    }
+    return units;
+}
+
+/**
+ * @brief Create new BUILD targets and apply their initial names through Object::set_name.
+ */
 void Game::AddNewBuildings(ARegion *r)
 {
     int i;
-    for (const auto obj : r->objects) {
-        for (const auto u : obj->units) {
-            if (u->monthorders && u->monthorders->type == O_BUILD) {
-                BuildOrder *o = dynamic_cast<BuildOrder *>(u->monthorders);
+    for (const auto u : construction_units(r)) {
+        if (u->monthorders && u->monthorders->type == O_BUILD) {
+            BuildOrder *o = dynamic_cast<BuildOrder *>(u->monthorders);
 
-                // If BUILD order was marked for creating new building
-                // in parse phase, it is time to create one now.
-                if (o->new_building != -1) {
-                    if (o->new_building == u->object->type && u->object->incomplete > 0) {
-                        // we have a complete for the type of building we are in and it's not finished, so no new
-                        // building.
-                        u->build = u->object->num; // keep the current building as the build target
-                        break;
-                    }
+            // If BUILD order was marked for creating new building
+            // in parse phase, it is time to create one now.
+            if (o->new_building != -1) {
+                if (o->new_building == u->object->type && u->object->incomplete > 0) {
+                    // we have a complete for the type of building we are in and it's not finished, so no new
+                    // building.
+                    u->build = u->object->num; // keep the current building as the build target
+                    o->new_building = -1;
+                    continue;
+                }
 
-                    // Re-check SETTLEMENT_ONLY at the destination. The parse-time check
-                    // uses the unit's position when orders are written (source region),
-                    // which is wrong for units that sail — they should be checked where
-                    // they actually build, not where they boarded the ship.
-                    if (ObjectDefs[o->new_building].flags & ObjectType::SETTLEMENT_ONLY) {
-                        if (!r->town) {
-                            u->error("BUILD: " + ObjectDefs[o->new_building].name +
-                                     " can only be built in settlements.");
-                            o->new_building = -1;
-                            continue;
-                        }
+                // Re-check SETTLEMENT_ONLY at the destination. The parse-time check
+                // uses the unit's position when orders are written (source region),
+                // which is wrong for units that sail — they should be checked where
+                // they actually build, not where they boarded the ship.
+                if (ObjectDefs[o->new_building].flags & ObjectType::SETTLEMENT_ONLY) {
+                    if (!r->town) {
+                        u->error("BUILD: " + ObjectDefs[o->new_building].name +
+                                 " can only be built in settlements.");
+                        delete u->monthorders;
+                        u->monthorders = nullptr;
+                        continue;
                     }
+                }
 
-                    // Defence-in-depth: re-check ONE_PER_REGION here. The parse-time
-                    // check in ProcessBuildStructure cannot see BUILD orders from other
-                    // units, so two builders in the same region can both pass parse when
-                    // no such object exists yet. Without this guard they would both
-                    // create one in the month phase.
-                    if (ObjectDefs[o->new_building].flags & ObjectType::ONE_PER_REGION) {
-                        bool collision = false;
-                        for (const auto existing : r->objects) {
-                            if (existing->type == o->new_building) { collision = true; break; }
-                        }
-                        if (collision) {
-                            u->error("BUILD: " + ObjectDefs[o->new_building].name +
-                                     " can only exist once in a region.");
-                            o->new_building = -1;
-                            continue;
-                        }
+                // Defence-in-depth: re-check ONE_PER_REGION here. The parse-time
+                // check in ProcessBuildStructure cannot see BUILD orders from other
+                // units, so two builders in the same region can both pass parse when
+                // no such object exists yet. Without this guard they would both
+                // create one in the month phase.
+                if (ObjectDefs[o->new_building].flags & ObjectType::ONE_PER_REGION) {
+                    bool collision = false;
+                    for (const auto existing : r->objects) {
+                        if (existing->type == o->new_building) { collision = true; break; }
                     }
+                    if (collision) {
+                        u->error("BUILD: " + ObjectDefs[o->new_building].name +
+                                 " can only exist once in a region.");
+                        delete u->monthorders;
+                        u->monthorders = nullptr;
+                        continue;
+                    }
+                }
 
-                    for (i = 1; i < FLEET_NUM_START; i++) {
-                        if (!r->GetObject(i)) break;
+                for (i = 1; i < FLEET_NUM_START; i++) {
+                    if (!r->GetObject(i)) break;
+                }
+                if (i < FLEET_NUM_START) {
+                    Object *obj = new Object(r);
+                    obj->type = o->new_building;
+                    obj->incomplete = ObjectDefs[obj->type].cost;
+                    obj->num = i;
+                    {
+                        // Use region race for cultural name generation.
+                        // Buildings reflect the culture of the land, not the builder.
+                        const ObjectType& ot = ObjectDefs[obj->type];
+                        std::string autoName;
+                        if (obj->type == O_INN)
+                            autoName = getInnName();
+                        else if (obj->IsRoad())
+                            autoName = getRoadName(obj->type, r->race);
+                        else if (obj->type == O_CARAVANSERAI)
+                            autoName = getCaravanseraiName(r->race);
+                        else if (obj->type == O_TOWN_HALL)
+                            autoName = getTownHallName(r->town);
+                        else if (obj->type == O_CANAL || obj->type == O_MCANAL)
+                            autoName = getCanalName();
+                        else if (ot.productionAided != -1)
+                            autoName = getProductionBuildingName(obj->type, ot.productionAided, r->race);
+                        else
+                            autoName = getObjectName(obj->type, ot);
+                        obj->set_name(autoName.empty() ? "Building" : autoName);
+                        obj->set_name(o->initial_name, u);
+                        u->event("Construction started: " + obj->name + " (" + ot.name + ")", "building");
                     }
-                    if (i < FLEET_NUM_START) {
-                        Object *obj = new Object(r);
-                        obj->type = o->new_building;
-                        obj->incomplete = ObjectDefs[obj->type].cost;
-                        obj->num = i;
-                        {
-                            // Use region race for cultural name generation.
-                            // Buildings reflect the culture of the land, not the builder.
-                            const ObjectType& ot = ObjectDefs[obj->type];
-                            std::string autoName;
-                            if (obj->type == O_INN)
-                                autoName = getInnName();
-                            else if (obj->IsRoad())
-                                autoName = getRoadName(obj->type, r->race);
-                            else if (obj->type == O_CARAVANSERAI)
-                                autoName = getCaravanseraiName(r->race);
-                            else if (obj->type == O_TOWN_HALL)
-                                autoName = getTownHallName(r->race);
-                            else if (obj->type == O_CANAL || obj->type == O_MCANAL)
-                                autoName = getCanalName();
-                            else if (ot.productionAided != -1)
-                                autoName = getProductionBuildingName(obj->type, ot.productionAided, r->race);
-                            else
-                                autoName = getObjectName(obj->type, ot);
-                            obj->set_name(autoName.empty() ? "Building" : autoName);
-                            u->event("Construction started: " + obj->name + " (" + ot.name + ")", "building");
-                        }
-                        u->build = obj->num;
-                        r->objects.push_back(obj);
+                    u->build = obj->num;
+                    r->objects.push_back(obj);
 
-                        // This moves unit to a new building.
-                        // This unit might be processed again but from new object.
-                        u->MoveUnit(obj);
-                        // This why we need to unset new_building so it will not
-                        // try to create new object again.
-                        o->new_building = -1;
-                    } else {
-                        u->error("BUILD: The region is full.");
-                    }
+                    u->MoveUnit(obj);
+                    o->new_building = -1;
+                } else {
+                    u->error("BUILD: The region is full.");
+                    delete u->monthorders;
+                    u->monthorders = nullptr;
                 }
             }
         }
     }
 }
 
+/**
+ * @brief Resolve BUILD HELP targets and handle helpers' construction work.
+ * @param r Region where builders and helpers work.
+ * @details Assign structure helpers to the building and apply ship helpers' work to the owner's hull.
+ */
 void Game::RunBuildHelpers(ARegion *r)
 {
-    for (const auto obj : r->objects) {
-        for (const auto u : obj->units) {
-            if (u->monthorders && u->monthorders->type == O_BUILD) {
-                BuildOrder *o = dynamic_cast<BuildOrder *>(u->monthorders);
-                Object *tarobj = NULL;
-                if (o->target) {
-                    Unit *target = r->GetUnitId(o->target, u->faction->num);
-                    if (!target) {
-                        u->error("BUILD: No such unit to help.");
-                        delete u->monthorders;
-                        u->monthorders = nullptr;
-                        continue;
-                    }
-                    // Make sure that unit is building
-                    if (!target->monthorders || target->monthorders->type != O_BUILD) {
-                        u->error("BUILD: Unit isn't building.");
-                        delete u->monthorders;
-                        u->monthorders = nullptr;
-                        continue;
-                    }
-                    // Make sure that unit considers you friendly!
-                    if (target->faction->get_attitude(u->faction->num) < AttitudeType::FRIENDLY) {
-                        u->error("BUILD: Unit you are helping rejects your help.");
-                        delete u->monthorders;
-                        u->monthorders = nullptr;
-                        continue;
-                    }
-                    if (target->build == 0) {
-                        // Help with whatever building the target is in
-                        tarobj = target->object;
-                        u->build = tarobj->num;
-                    } else if (target->build > 0) {
-                        u->build = target->build;
-                        tarobj = r->GetObject(target->build);
-                    } else {
-                        // help build ships
-                        int ship = std::abs(target->build);
-                        int skill = lookup_skill(ItemDefs[ship].pSkill);
-                        int level = u->GetSkill(skill);
-                        int needed = 0;
-                        if (target->monthorders && (target->monthorders->type == O_BUILD)) {
-                            BuildOrder *border = dynamic_cast<BuildOrder *>(target->monthorders);
-                            needed = border->needtocomplete;
-                        }
-                        if (needed < 1) {
-                            u->error("BUILD: Construction is already complete.");
-                            delete u->monthorders;
-                            u->monthorders = nullptr;
-                            continue;
-                        }
-                        int output = ShipConstruction(r, u, target, level, needed, ship);
-                        if (output < 1) continue;
-
-                        int unfinished = target->items.GetNum(ship);
-                        if (unfinished == 0) {
-                            // Start construction on a new ship
-                            unfinished = ItemDefs[ship].pMonths;
-                            target->items.SetNum(ship, unfinished);
-                        }
-                        unfinished -= output;
-
-                        // practice
-                        u->Practice(skill);
-
-                        if (unfinished > 0) {
-                            target->items.SetNum(ship, unfinished);
-                            if (target->monthorders && (target->monthorders->type == O_BUILD)) {
-                                BuildOrder *border = dynamic_cast<BuildOrder *>(target->monthorders);
-                                border->needtocomplete = unfinished;
-                            }
-                        } else {
-                            // CreateShip(r, target, ship);
-                            // don't create the ship yet; leave that for the unit we're helping
-                            target->items.SetNum(ship, 1);
-                            if (target->monthorders && (target->monthorders->type == O_BUILD)) {
-                                BuildOrder *border = dynamic_cast<BuildOrder *>(target->monthorders);
-                                border->needtocomplete = 0;
-                            }
-                        }
-                        int percent = 100 * output / ItemDefs[ship].pMonths;
-                        u->event(
-                            "Helps " + target->name + " with construction of a " + ItemDefs[ship].name + " (" +
-                                std::to_string(percent) + "%) in " + r->short_print() + ".",
-                            "build", r
-                        );
-                    }
-                    // no need to move unit if item-type ships
-                    // are being built. (leave this commented out)
-                    // if (tarobj == NULL) tarobj = target->object;
-                    if ((tarobj != NULL) && (u->object != tarobj)) u->MoveUnit(tarobj);
+    for (const auto u : construction_units(r)) {
+        if (u->monthorders && u->monthorders->type == O_BUILD) {
+            BuildOrder *o = dynamic_cast<BuildOrder *>(u->monthorders);
+            Object *tarobj = NULL;
+            if (o->target) {
+                Unit *target = r->GetUnitId(o->target, u->faction->num);
+                if (!target) {
+                    u->error("BUILD: No such unit to help.");
+                    delete u->monthorders;
+                    u->monthorders = nullptr;
+                    continue;
+                }
+                // Make sure that unit is building
+                if (!target->monthorders || target->monthorders->type != O_BUILD) {
+                    u->error("BUILD: Unit isn't building.");
+                    delete u->monthorders;
+                    u->monthorders = nullptr;
+                    continue;
+                }
+                // Make sure that unit considers you friendly!
+                if (target->faction->get_attitude(u->faction->num) < AttitudeType::FRIENDLY) {
+                    u->error("BUILD: Unit you are helping rejects your help.");
+                    delete u->monthorders;
+                    u->monthorders = nullptr;
+                    continue;
+                }
+                if (target->build == 0) {
+                    // Help with whatever building the target is in
+                    tarobj = target->object;
+                    u->build = tarobj->num;
+                } else if (target->build > 0) {
+                    u->build = target->build;
+                    tarobj = r->GetObject(target->build);
                 } else {
-                    Object *buildobj;
-                    if (u->build > 0) {
-                        buildobj = r->GetObject(u->build);
-                        if (buildobj && buildobj != r->GetDummy() && buildobj != u->object) { u->MoveUnit(buildobj); }
+                    // A ship helper does not own the hull being built.
+                    auto *target_order = static_cast<BuildOrder *>(target->monthorders);
+                    if (target_order->target) {
+                        u->error("BUILD: Unit isn't building a ship of its own.");
+                        delete u->monthorders;
+                        u->monthorders = nullptr;
+                        continue;
                     }
+                    int ship = -target->build;
+                    if (o->preferred_material != -1) {
+                        u->error("BUILD: " + ItemDefs[ship].name + " uses its own recipe. WOOD or STONE is ignored.");
+                        o->preferred_material = -1;
+                    }
+                    int skill = lookup_skill(ItemDefs[ship].pSkill);
+                    if (skill == -1) {
+                        u->error("BUILD: Can't build " + ItemDefs[ship].name + ".");
+                        delete u->monthorders;
+                        u->monthorders = nullptr;
+                        continue;
+                    }
+                    int level = u->GetSkill(skill);
+                    if (target_order->needtocomplete < 1) {
+                        u->error("BUILD: Construction is already complete.");
+                        delete u->monthorders;
+                        u->monthorders = nullptr;
+                        continue;
+                    }
+                    const int remaining = target->items.GetNum(ship);
+                    const int needed = remaining > 0 ? remaining : ItemDefs[ship].pMonths;
+                    const int output = ShipConstruction(r, u, target, level, needed, ship);
+                    if (output < 1) continue;
+
+                    // Leave the launch to the ship owner in RunBuildShipOrder.
+                    const int unfinished = std::max(0, needed - output);
+                    target_order->needtocomplete = unfinished;
+                    target->items.SetNum(ship, unfinished);
+                    u->build = -ship;
+                    u->Practice(skill);
+                    u->event(
+                        "Helps " + target->name + " with construction of a " +
+                            ItemDefs[ship].name + " in " + r->short_print() + ".",
+                        "build", r
+                    );
+                }
+                // Helpers only move into structures.
+                if (tarobj && u->object != tarobj) u->MoveUnit(tarobj);
+            } else {
+                Object *buildobj;
+                if (u->build > 0) {
+                    buildobj = r->GetObject(u->build);
+                    if (buildobj && buildobj != r->GetDummy() && buildobj != u->object) { u->MoveUnit(buildobj); }
                 }
             }
         }
     }
 }
 
-/* Creates a new ship - either by adding it to a
- * compatible fleet object or creating a new fleet
- * object with Unit u as owner consisting of exactly
- * ONE ship of the given type.
+/**
+ * @brief Launch a completed ship, applying its pending name only to a new fleet.
+ * @note A compatible existing fleet retains its name.
  */
 void Game::CreateShip(ARegion *r, Unit *u, int ship)
 {
+    auto pending_name = u->unfinished_ship_names.extract(ship);
     Object *obj = u->object;
     // Do we need to create a new fleet?
     bool newfleet = true;
@@ -1152,11 +1146,15 @@ void Game::CreateShip(ARegion *r, Unit *u, int ship)
         fleet->type = O_FLEET;
         fleet->num = shipseq++;
         fleet->set_name("Ship");
+        if (pending_name) fleet->set_name(pending_name.mapped(), u);
         fleet->AddShip(ship);
         u->object->region->objects.push_back(fleet);
         u->MoveUnit(fleet);
         fleet->FleetCapacity();
     } else {
+        if (pending_name) {
+            u->event("The new ship joins " + obj->name + ". The fleet keeps its name.", "build", r);
+        }
         obj->AddShip(ship);
         obj->FleetCapacity();
     }
@@ -1244,9 +1242,12 @@ int Game::consume_production_inputs(Unit *u, int item, int maxproduced)
     return maxproduced;
 }
 
-/* Checks and returns the amount of ship construction,
- * handles material use and practice for both the main
- * shipbuilders and the helpers.
+/**
+ * @brief Consume shipbuilding materials and record the hull's first requested name.
+ * @param u The unit doing the work.
+ * @param target The owner of the unfinished ship.
+ * @param needed The work remaining before this contribution.
+ * @return Construction work performed, or zero when the acting order fails.
  */
 int Game::ShipConstruction(ARegion *r, Unit *u, Unit *target, int level, int needed, int ship)
 {
@@ -1291,8 +1292,11 @@ int Game::ShipConstruction(ARegion *r, Unit *u, Unit *target, int level, int nee
     int output = maxproduced * ItemDefs[ship].pOut;
     if (ItemDefs[ship].flags & ItemType::SKILLOUT) output *= level;
 
-    delete u->monthorders;
-    u->monthorders = nullptr;
+    if (output > 0) {
+        if (unfinished == 0) target->unfinished_ship_names.erase(ship);
+        const auto *order = static_cast<const BuildOrder *>(target->monthorders);
+        if (!order->initial_name.empty()) target->unfinished_ship_names.try_emplace(ship, order->initial_name);
+    }
 
     return output;
 }
@@ -1395,73 +1399,61 @@ void Game::RunUnitProduce(ARegion *r, Unit *u)
     u->monthorders = nullptr;
 }
 
+/**
+ * @brief Execute monthly production, then retain COMPLETE for unfinished builds.
+ * @note Evaluate repeats after all builders have worked and before clearing any
+ * orders, so a ship helper can still check whether the owner is building.
+ */
 void Game::RunProduceOrders(ARegion *r)
 {
-    for (const auto obj : r->objects) {
-        for (const auto u : obj->units) {
-            if (u->monthorders) {
-                if (u->monthorders->type == O_PRODUCE) {
-                    RunUnitProduce(r, u);
-                } else if (u->monthorders->type == O_BUILD) {
-                    if (u->build >= 0) {
-                        Run1BuildOrder(r, obj, u);
-                    } else {
-                        RunBuildShipOrder(r, obj, u);
-                    }
-                } else if (u->monthorders->type == O_CREATE) {
-                    Run1CreateOrder(r, u);
-                    delete u->monthorders;
-                    u->monthorders = nullptr;
+    const auto units = construction_units(r);
+    for (const auto u : units) {
+        if (!u->monthorders) continue;
+        if (u->monthorders->type == O_PRODUCE) {
+            RunUnitProduce(r, u);
+        } else if (u->monthorders->type == O_BUILD) {
+            const auto *order = static_cast<const BuildOrder *>(u->monthorders);
+            if (u->build >= 0) {
+                Run1BuildOrder(r, u->object, u);
+            } else if (!order->target) {
+                RunBuildShipOrder(r, u);
+            }
+        } else if (u->monthorders->type == O_CREATE) {
+            Run1CreateOrder(r, u);
+            delete u->monthorders;
+            u->monthorders = nullptr;
+        }
+    }
+
+    for (const auto u : units) {
+        if (!u->monthorders || u->monthorders->type != O_BUILD) continue;
+        const auto *order = static_cast<const BuildOrder *>(u->monthorders);
+        if (order->until_complete) {
+            Unit *target = order->target ? r->GetUnitId(order->target, u->faction->num) : u;
+            const Object *building = u->build > 0 ? r->GetObject(u->build) : u->object;
+            const bool unfinished = target && (u->build < 0
+                ? target->monthorders && target->monthorders->type == O_BUILD && target->items.GetNum(-u->build) > 0
+                : building && building->incomplete > 0);
+            if (unfinished) {
+                std::string repeat = "BUILD";
+                if (order->target) {
+                    repeat += " HELP " + std::to_string(target->num);
+                } else if (u->build < 0) {
+                    repeat += " " + ItemDefs[-u->build].abr;
+                } else if (u->build > 0) {
+                    const auto& type = ObjectDefs[building->type].name;
+                    repeat += type.find(' ') == std::string::npos ? " " + type : " \"" + type + "\"";
                 }
+                if (order->preferred_material == I_WOOD) repeat += " WOOD";
+                else if (order->preferred_material == I_STONE) repeat += " STONE";
+                u->oldorders.push_front(repeat + " COMPLETE");
             }
         }
-        // Cleanup any build 'complete' orders where the object has been built or save them off for next month if not
-        for (const auto u : obj->units) {
-            if (u->monthorders && u->monthorders->type == O_BUILD) {
-                BuildOrder *o = dynamic_cast<BuildOrder *>(u->monthorders);
-                if (o->until_complete) {
-                    if ((u->build > 0 || o->target) && u->object->incomplete > 0) {
-                        string order = "BUILD ";
-                        if (o->target) {
-                            Unit *t = r->GetUnitId(o->target, u->faction->num);
-                            order += "HELP " + to_string(t->num);
-                        } else {
-                            string name = ObjectDefs[u->object->type].name;
-                            if (name.find(" ") != std::string::npos) {
-                                // If the name has spaces, we need to quote it
-                                order += "\"" + name + "\"";
-                            } else {
-                                order += name;
-                            }
-                        }
-                        order += " COMPLETE";
-                        u->oldorders.push_front(order);
-                    } else if (u->build < 0 || o->target) {
-                        string order = "BUILD ";
-                        BuildOrder *border = nullptr;
-                        Unit *t;
-                        if (o->target) {
-                            t = r->GetUnitId(o->target, u->faction->num);
-                            if (t->monthorders && (t->monthorders->type == O_BUILD)) {
-                                border = dynamic_cast<BuildOrder *>(t->monthorders);
-                            }
-                        } else {
-                            border = dynamic_cast<BuildOrder *>(u->monthorders);
-                        }
-                        if (border && border->needtocomplete > 0) {
-                            if (o->target) {
-                                order += "HELP " + to_string(t->num);
-                            } else {
-                                order += ItemDefs[-(u->build)].abr;
-                            }
-                            order += " COMPLETE";
-                            u->oldorders.push_front(order);
-                        }
-                    }
-                }
-                delete u->monthorders;
-                u->monthorders = nullptr; // clear the monthorders to avoid reprocessing
-            }
+    }
+    for (const auto u : units) {
+        if (u->monthorders && u->monthorders->type == O_BUILD) {
+            delete u->monthorders;
+            u->monthorders = nullptr;
         }
     }
     for (const auto& p : r->products) RunAProduction(r, p);

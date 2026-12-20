@@ -4,6 +4,8 @@
 #include "gamedata.h"
 #include "testhelper.hpp"
 
+#include <sstream>
+
 // Because boost::ut has it's own concept of events, as does Game, we cannot just use do
 // using namespace boost::ut; here. Instead, we alias it, and then use the alias inside the
 // closure to make the user defined literals and all the other niceness available.
@@ -13,6 +15,124 @@ namespace ut = boost::ut;
 ut::suite<"Unit"> unit_suite = []
 {
   using namespace ut;
+
+  "Death inherits the better unfinished hull and its name"_test = []
+  {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Shipwrights");
+    Unit *recipient = helper.get_first_unit(faction);
+    ARegion *region = recipient->object->region;
+
+    const auto inherit = [&](int remaining, const std::string& ship_name) {
+      Unit *builder = helper.create_unit(faction, region);
+      builder->items.SetNum(I_LONGSHIP, remaining);
+      if (!ship_name.empty()) builder->unfinished_ship_names[I_LONGSHIP] = ship_name;
+      region->Kill(builder);
+      expect(builder->unfinished_ship_names.empty());
+    };
+
+    inherit(6, "Silver Wake");
+    expect(recipient->items.GetNum(I_LONGSHIP) == 6_i);
+    if (expect(recipient->unfinished_ship_names.contains(I_LONGSHIP))) {
+      expect(eq(recipient->unfinished_ship_names.at(I_LONGSHIP), std::string("Silver Wake")));
+    }
+
+    inherit(6, "Tie");
+    inherit(7, "Less Complete");
+    expect(recipient->items.GetNum(I_LONGSHIP) == 6_i);
+    if (expect(recipient->unfinished_ship_names.contains(I_LONGSHIP))) {
+      expect(eq(recipient->unfinished_ship_names.at(I_LONGSHIP), std::string("Silver Wake")));
+    }
+
+    inherit(3, "");
+    expect(recipient->items.GetNum(I_LONGSHIP) == 3_i);
+    expect(!recipient->unfinished_ship_names.contains(I_LONGSHIP));
+
+    inherit(2, "North Star");
+    expect(recipient->items.GetNum(I_LONGSHIP) == 2_i);
+    if (expect(recipient->unfinished_ship_names.contains(I_LONGSHIP))) {
+      expect(eq(recipient->unfinished_ship_names.at(I_LONGSHIP), std::string("North Star")));
+    }
+  };
+
+  "A unit that cannot swim inherits neither an ocean hull nor its name"_test = []
+  {
+    UnitTestHelper helper;
+    helper.initialize_game();
+    helper.setup_turn();
+    Faction *faction = helper.create_faction("Shipwrights");
+    Unit *recipient = helper.get_first_unit(faction);
+    ARegion *region = recipient->object->region;
+    const int original_terrain = region->type;
+    region->type = R_OCEAN;
+    expect(recipient->object->type == O_DUMMY);
+    expect(!recipient->CanReallySwim());
+
+    Unit *builder = helper.create_unit(faction, region);
+    builder->items.SetNum(I_LONGSHIP, 6);
+    builder->unfinished_ship_names[I_LONGSHIP] = "Silver Wake";
+    region->Kill(builder);
+    region->type = original_terrain;
+
+    expect(recipient->items.GetNum(I_LONGSHIP) == 0_i);
+    expect(!recipient->unfinished_ship_names.contains(I_LONGSHIP));
+  };
+
+  "Unfinished ship names survive consecutive unit records"_test = []
+  {
+    Faction faction(1);
+    std::list<Faction *> factions{&faction};
+    Unit first(501, &faction, 0);
+    Unit second(502, &faction, 0);
+    first.items.SetNum(I_LONGSHIP, 5);
+    first.unfinished_ship_names[I_LONGSHIP] = "Silver Wake";
+    first.visited.insert("Test Location");
+    second.visited.insert("Other Location");
+
+    std::stringstream save;
+    first.Writeout(save);
+    second.Writeout(save);
+
+    Unit loaded_first;
+    Unit loaded_second;
+    loaded_first.Readin(save, factions);
+    loaded_second.Readin(save, factions);
+
+    expect(loaded_first.num == 501_i);
+    expect(loaded_first.items.GetNum(I_LONGSHIP) == 5_i);
+    expect(loaded_first.unfinished_ship_names.size() == 1_ul);
+    if (expect(loaded_first.unfinished_ship_names.contains(I_LONGSHIP))) {
+      expect(eq(loaded_first.unfinished_ship_names.at(I_LONGSHIP), std::string("Silver Wake")));
+    }
+    expect(loaded_first.visited.size() == 1_ul);
+    expect(loaded_first.visited.contains("Test Location"));
+    expect(loaded_second.num == 502_i);
+    expect(loaded_second.unfinished_ship_names.empty());
+    expect(loaded_second.visited.size() == 1_ul);
+    expect(loaded_second.visited.contains("Other Location"));
+
+    loaded_first.DiscardUnfinishedShips();
+    expect(loaded_first.items.GetNum(I_LONGSHIP) == 0_i);
+    expect(loaded_first.unfinished_ship_names.empty());
+  };
+
+  "A stale unfinished ship name leaves the legacy save record unchanged"_test = []
+  {
+    Faction faction(1);
+    Unit unit(503, &faction, 0);
+    unit.visited.insert("Test Location");
+
+    std::ostringstream legacy_save;
+    unit.Writeout(legacy_save);
+
+    unit.unfinished_ship_names[I_LONGSHIP] = "Silver Wake";
+    std::ostringstream save_with_stale_name;
+    unit.Writeout(save_with_stale_name);
+
+    expect(eq(save_with_stale_name.str(), legacy_save.str()));
+  };
 
   "Unit id is set correctly"_test = []
   {

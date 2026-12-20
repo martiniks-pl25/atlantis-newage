@@ -168,6 +168,7 @@ void TextReportGenerator::output_region_header(ostream&f, const json& region, bo
     }
 }
 
+/// @brief Formats a report item, including the remaining work for an unfinished ship.
 std::string TextReportGenerator::item_to_string(const json& item, bool assume_singular, bool show_single_amt) {
     string result;
     if (item.contains("unlimited")) {
@@ -188,8 +189,8 @@ std::string TextReportGenerator::item_to_string(const json& item, bool assume_si
             result += strings::plural(amount, item["name"], item["plural"]);
         }
     }
+    if (item.contains("needs")) result += " needs " + to_s(item["needs"]);
     result += " [" + to_s(item["tag"]) + "]";
-    if (item.contains("needs")) result += " (needs " + to_s(item["needs"]) + ")";
     if (item.contains("illusion")) result += " (illusion)";
     if (item.contains("price")) result += " at $" + to_string(item["price"]);
     return result;
