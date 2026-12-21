@@ -1,3 +1,4 @@
+#include <cstdint>
 #include <stdlib.h>
 
 #include "game.h"
@@ -227,9 +228,9 @@ Skill *Skill::Split(int total, int leave)
 {
     Skill *temp = new Skill;
     temp->type = type;
-    temp->days = (days * leave) / total;
+    temp->days = (static_cast<std::uint64_t>(days) * leave) / total;
     days = days - temp->days;
-    temp->exp = (exp * leave) / total;
+    temp->exp = (static_cast<std::uint64_t>(exp) * leave) / total;
     exp = exp - temp->exp;
     return temp;
 }

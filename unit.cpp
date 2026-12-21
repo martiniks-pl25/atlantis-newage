@@ -1461,6 +1461,17 @@ int Unit::IsAlive()
     return 0;
 }
 
+/**
+ * @brief Sets the number of item @p t in the unit, scaling skills when men are lost.
+ *
+ * If @p t is a man-type item (IT_MAN, including leaders) and the total number of
+ * men in the unit decreases, the unit's pooled skill days are split proportionally
+ * so the survivors keep the same days-per-man (i.e. skill level).
+ *
+ * @param t Item index
+ * @param n New quantity of item @p t
+ * @see RemoveItems()
+ */
 void Unit::SetMen(int t, int n)
 {
     if (ItemDefs[t].type & IT_MAN) {
@@ -1474,6 +1485,34 @@ void Unit::SetMen(int t, int n)
         /* This is probably a monster in this case */
         items.SetNum(t, n);
     }
+}
+
+/**
+ * @brief Removes up to @p amount of item @p type from the unit, preserving skill levels.
+ *
+ * For people (IT_MAN, including leaders) the removal goes through SetMen(), which
+ * splits the unit's pooled skill days proportionally so the remaining men keep
+ * their per-man skill levels. Anything that can consume people (orders, spells,
+ * sacrifices) must use this instead of items.SetNum(): removing men directly
+ * leaves the whole skill pool on the survivors and inflates their levels.
+ *
+ * @param type Item index (may be a man type such as I_LEADERS)
+ * @param amount Maximum quantity to remove
+ * @return Number of items actually removed (clamped to what the unit has)
+ * @see SetMen()
+ */
+int Unit::RemoveItems(int type, int amount)
+{
+    if (amount <= 0) return 0;
+    int have = items.GetNum(type);
+    int take = min(amount, have);
+    if (take <= 0) return 0;
+    if (ItemDefs[type].type & IT_MAN) {
+        SetMen(type, have - take);
+    } else {
+        items.SetNum(type, have - take);
+    }
+    return take;
 }
 
 int Unit::GetMen(int t)

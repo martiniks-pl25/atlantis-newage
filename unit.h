@@ -142,6 +142,7 @@ class Unit {
         int GetSoldiers();
         int GetMen(int);
         void SetMen(int,int);
+        int RemoveItems(int,int);
         int GetMoney();
         void SetMoney(int);
         int GetSharedNum(int);

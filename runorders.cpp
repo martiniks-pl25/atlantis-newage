@@ -3635,7 +3635,9 @@ void Game::RunSacrificeOrders() {
 
                     // Okay we have a valid sacrifice.  Do it.
                     sacrifice_object->incomplete += used;
-                    u->items.SetNum(o->item, current - used);
+                    // RemoveItems() scales skill days when the sacrificed item is
+                    // people (e.g. I_LEADERS at an anomaly or monolith).
+                    u->RemoveItems(o->item, used);
                     u->event("Sacrifices " + item_string(o->item, used) + ".", "sacrifice");
                     // sacrifice objects store the remaining needed sacrifices as negative numbers in incomplete
                     if (sacrifice_object->incomplete >= 0) {

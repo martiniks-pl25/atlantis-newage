@@ -334,4 +334,87 @@ ut::suite<"CREATE VILLAGE order"> create_order_suite = [] {
         expect(u->items.GetNum(I_PLAINSMAN) == 100)         << "only 100 of 200 plainsmen consumed";
         expect(f->errors.size() == 0_ul)                    << "no errors expected";
     };
+
+    "CREATE VILLAGE scales leftover settlers' skill days with the men consumed"_test = [] {
+        UnitTestHelper h;
+        h.initialize_game();
+        h.setup_turn();
+
+        ARegion *city_r = get_city_region(h);
+        delete city_r->town;
+        city_r->town = nullptr;
+
+        Faction *f = h.create_faction("Founders");
+        ARegion *r = get_plain_region(h);
+        Unit *u = h.create_unit(f, r);
+        u->SetMen(I_LEADERS, 0);
+        give_founder_items(u, I_PLAINSMAN, 1001, 100);
+        // Pooled skill days: level 1 (30 days/man) across 1001 men.
+        u->SetSkill(S_COMBAT, 1);
+
+        issue_create(h, f, u, "Skilled Colony");
+
+        expect(r->town != nullptr)                      << "village must be created";
+        expect(u->GetMen() == 1)                        << "1000 of 1001 men consumed";
+        expect(u->GetRealSkill(S_COMBAT) == 1)          << "leftover man keeps level 1, not inflated";
+    };
+
+    "CREATE VILLAGE preserves skill days and experience for a large founding unit"_test = [] {
+        UnitTestHelper h;
+        h.initialize_game();
+        h.setup_turn();
+
+        ARegion *city_r = get_city_region(h);
+        delete city_r->town;
+        city_r->town = nullptr;
+
+        Faction *f = h.create_faction("Founders");
+        ARegion *r = get_plain_region(h);
+        Unit *u = h.create_unit(f, r);
+        u->SetMen(I_LEADERS, 0);
+        give_founder_items(u, I_ORC, 10'000, 100);
+        u->skills.SetDays(S_COMBAT, 4'490'000);
+        // The fractional share stays with the survivors.
+        u->skills.SetExp(S_COMBAT, 4'310'007);
+
+        issue_create(h, f, u, "Orc Colony");
+
+        expect(r->town != nullptr);
+        expect(u->GetMen() == 9'000);
+        expect(u->skills.GetDays(S_COMBAT) == 4'041'000);
+        expect(u->skills.GetExp(S_COMBAT) == 3'879'007);
+    };
+
+    "RemoveItems scales skill days proportionally when removing men"_test = [] {
+        UnitTestHelper h;
+        h.initialize_game();
+        h.setup_turn();
+        Faction *f = h.create_faction("Founders");
+        ARegion *r = get_plain_region(h);
+        Unit *u = h.create_unit(f, r);
+        u->SetMen(I_LEADERS, 0);
+        u->items.SetNum(I_PLAINSMAN, 1001);
+        u->SetSkill(S_COMBAT, 1);
+
+        int removed = u->RemoveItems(I_PLAINSMAN, 1000);
+
+        expect(removed == 1000);
+        expect(u->GetMen() == 1);
+        expect(u->GetRealSkill(S_COMBAT) == 1)          << "per-man skill level must be preserved";
+    };
+
+    "RemoveItems handles ordinary items and clamps to what is held"_test = [] {
+        UnitTestHelper h;
+        h.initialize_game();
+        h.setup_turn();
+        Faction *f = h.create_faction("Founders");
+        ARegion *r = get_plain_region(h);
+        Unit *u = h.create_unit(f, r);
+        u->items.SetNum(I_WAGON, 5);
+
+        expect(u->RemoveItems(I_WAGON, 3) == 3);
+        expect(u->items.GetNum(I_WAGON) == 2);
+        expect(u->RemoveItems(I_WAGON, 10) == 2);
+        expect(u->items.GetNum(I_WAGON) == 0);
+    };
 };

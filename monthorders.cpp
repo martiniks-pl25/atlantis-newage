@@ -1779,11 +1779,12 @@ void Game::Run1CreateOrder(ARegion *r, Unit *u)
     }
 
     // --- 10. Consume settlers (1000 from primary IT_MAN type; overflow from other IT_MAN races, largest first) ---
+    // RemoveItems() scales skill days proportionally, so settlers left behind
+    // in the unit keep their per-man skill levels.
     int to_consume = VILLAGE_FOUND_MEN;
     if (consume_from_type != -1 && primary_man_count > 0) {
         int from_men = min(to_consume, primary_man_count);
-        u->items.SetNum(consume_from_type, primary_man_count - from_men);
-        to_consume -= from_men;
+        to_consume -= u->RemoveItems(consume_from_type, from_men);
     }
     if (to_consume > 0) {
         std::vector<std::pair<int,int>> others;
@@ -1797,8 +1798,7 @@ void Game::Run1CreateOrder(ARegion *r, Unit *u)
         for (auto& [itype, count] : others) {
             if (to_consume <= 0) break;
             int take = min(to_consume, count);
-            u->items.SetNum(itype, count - take);
-            to_consume -= take;
+            to_consume -= u->RemoveItems(itype, take);
         }
     }
 

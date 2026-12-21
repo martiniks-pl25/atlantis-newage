@@ -109,6 +109,35 @@ ut::suite<"NO7 Victory Conditions"> no7victory_suite = []
     expect(objects[1]["type"] == "Mystical Anomaly");
   };
 
+  "Sacrificing leaders keeps the survivors' skill level"_test = []
+  {
+    UnitTestHelper helper;
+    helper.enable(UnitTestHelper::Type::ITEM, I_IMPRISONED_ENTITY, true);
+    helper.enable(UnitTestHelper::Type::OBJECT, O_ENTITY_CAGE, true);
+    helper.initialize_game();
+    helper.setup_turn();
+
+    Faction *faction = helper.create_faction("Test Faction");
+    ARegion *region = helper.get_region(0, 0, 0);
+    Unit *sac1 = helper.create_unit(faction, region);
+    sac1->set_name("Sacrifices");
+    sac1->items.SetNum(I_LEADERS, 50);
+    // 360 days per man = level 4; failing to scale skill days would give 450 (level 5).
+    sac1->skills.SetDays(S_COMBAT, 360 * 50);
+
+    helper.create_building(region, nullptr, O_ENTITY_CAGE);
+
+    stringstream ss;
+    ss << "#atlantis " << faction->num << "\n";
+    ss << "unit " << sac1->num << "\n";
+    ss << "sacrifice 10 lead\n";
+    helper.parse_orders(faction->num, ss);
+    helper.run_sacrifice();
+
+    expect(sac1->GetMen() == 40);
+    expect(sac1->GetRealSkill(S_COMBAT) == 4) << "surviving leaders must keep level 4";
+  };
+
   "Unit without entity cannot enter hex containing ritual"_test = []
   {
     UnitTestHelper helper;
